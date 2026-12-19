@@ -213,3 +213,145 @@ def render_styled_frame(pil_img, text, style_choice):
     for word in words:
         cur.append(word)
         if len(" ".join(cur)) > max_chars:
+            lines.append(" ".join(cur[:-1]))
+            cur = [word]
+    if cur:
+        lines.append(" ".join(cur))
+    box_top = h - int(h * 0.24)
+    box_bottom = h - int(h * 0.08)
+    draw.rounded_rectangle([(36, box_top), (w - 36, box_bottom)], radius=18, fill=(10, 10, 15, 185))
+    y = box_top + 22
+    for line in lines[:4]:
+        draw.text((62, y + 2), line, fill=(0, 0, 0, 255))
+        draw.text((60, y), line, fill=(255, 248, 220, 255))
+        y += 32
+    return np.array(img)
+
+def build_camera_clip(img_array, audio_path, move="zoom_in"):
+    audio = AudioFileClip(audio_path)
+    dur = audio.duration + 0.35
+    def camera_transform(get_frame, t):
+        frame = get_frame(t)
+        fh, fw, _ = frame.shape
+        p = t / dur
+        if move == "zoom_in":
+            scale = 1.0 + 0.10 * p
+            nw, nh = int(fw / scale), int(fh / scale)
+            x1, y1 = (fw - nw) // 2, (fh - nh) // 2
+        elif move == "zoom_out":
+            scale = 1.10 - 0.10 * p
+            nw, nh = int(fw / scale), int(fh / scale)
+            x1, y1 = (fw - nw) // 2, (fh - nh) // 2
+        elif move == "pan_left":
+            nw, nh = int(fw * 0.90), int(fh * 0.90)
+            x1 = int((fw - nw) * (1.0 - p))
+            y1 = (fh - nh) // 2
+        else:
+            nw, nh = int(fw * 0.90), int(fh * 0.90)
+            x1 = int((fw - nw) * p)
+            y1 = (fh - nh) // 2
+        crop = Image.fromarray(frame[y1:y1+nh, x1:x1+nw]).resize((fw, fh), Image.Resampling.BILINEAR)
+        return np.array(crop)
+    clip = ImageClip(img_array).set_duration(dur).fl(camera_transform).set_audio(audio)
+    return clip.crossfadein(0.25)
+
+story_prompt = st.text_area(
+    "✍️ Describe your story idea, emotion, or moral:",
+    placeholder="Example: A retired clockmaker named Arthur repairs an antique music box for a young girl named Maya, discovering an unopened 20-year-old letter from his estranged son waiting outside in the rain...",
+    height=110
+)
+
+if st.button("🎬 Generate Complete AI Movie", type="primary", use_container_width=True):
+    if not gemini_key:
+        st.error("Please add your Google Gemini API Key in the sidebar (or configure GEMINI_API_KEY in Streamlit Secrets).")
+        st.stop()
+    if not story_prompt.strip():
+        st.warning("Please enter a story idea first.")
+        st.stop()
+
+    width, height = (720, 1280) if "9:16" in aspect_ratio else (1280, 720)
+    style_desc = VISUAL_STYLES[style_label]
+
+    try:
+        client = genai.Client(api_key=gemini_key.strip())
+        temp_dir = tempfile.mkdtemp()
+
+        with st.status("🎥 Producing Your Film (Script • Casting • Visuals • Score)...", expanded=True) as status:
+            st.write("🧠 **Phase 1/4:** Writing emotional script, reviewing dialogue & casting character voices...")
+            script = generate_studio_script(client, story_prompt, style_desc, num_scenes)
+            st.success(f"**{script['title']}** — *{script['logline']}*")
+            st.info(f"**Director's Review:** {script['director_notes']}")
+
+            char_bible = " ".join([f"{k}: {v}." for k, v in script.get("characters", {}).items()])
+            with st.expander("🎭 Character Bible (Locked Consistency)", expanded=False):
+                for cname, cdesc in script.get("characters", {}).items():
+                    st.markdown(f"- **{cname}:** {cdesc}")
+
+            st.write("🎨 **Phase 2/4:** Rendering consistent visuals & recording multi-character voice acting...")
+            clips = []
+            gallery = st.columns(min(num_scenes, 5))
+
+            for idx, sc in enumerate(script["scenes"]):
+                s_num = sc["scene_number"]
+                role = sc.get("speaker_role", "Narrator (Deep Male)")
+                st.write(f"Scene {s_num}/{num_scenes} • **{role}** *({sc['emotion']})* • Camera: `{sc.get('camera_move', 'zoom_in')}`")
+
+                full_visual_prompt = (
+                    f"{sc.get('shot_type', 'Cinematic shot')}. {sc['visual_prompt']}. "
+                    f"Consistent characters: {char_bible}. Art style: {style_desc}"
+                )
+                img = generate_scene_visual(full_visual_prompt, hf_token, width, height, seed=700 + idx)
+
+                with gallery[idx % len(gallery)]:
+                    st.image(img, caption=f"S{s_num} ({role.split(' ')[0]})", use_container_width=True)
+
+                wav_mp3 = os.path.join(temp_dir, f"voice_{s_num}.mp3")
+                synthesize_dialogue(sc["dialogue"], role, sc.get("rate", "+0%"), sc.get("pitch", "+0Hz"), wav_mp3)
+
+                styled_frame = render_styled_frame(img, sc["dialogue"], caption_style)
+                clip = build_camera_clip(styled_frame, wav_mp3, sc.get("camera_move", "zoom_in"))
+                clips.append(clip)
+
+            st.write("🎼 **Phase 3/4:** Composing emotional background score & mastering audio...")
+            master_video = concatenate_videoclips(clips, method="compose", padding=-0.2)
+
+            if music_mood != "None" and music_volume > 0:
+                score_wav = os.path.join(temp_dir, "ambient_score.wav")
+                generate_ambient_score(master_video.duration + 0.5, music_mood, score_wav)
+                bg_audio = AudioFileClip(score_wav).volumex(music_volume).set_duration(master_video.duration)
+                final_audio = CompositeAudioClip([master_video.audio, bg_audio])
+                master_video = master_video.set_audio(final_audio)
+
+            st.write("🎞️ **Phase 4/4:** Exporting final HD MP4 master...")
+            out_path = os.path.join(temp_dir, "studio_master.mp4")
+            master_video.write_videofile(out_path, fps=24, codec="libx264", audio_codec="aac", logger=None)
+
+            status.update(label="✅ Film Production Complete!", state="complete", expanded=False)
+
+        st.divider()
+        st.subheader(f"🍿 Screening Room: {script['title']}")
+        v_col, s_col = st.columns([1, 1])
+
+        with v_col:
+            st.video(out_path)
+            with open(out_path, "rb") as f:
+                st.download_button(
+                    label="⬇️ Download Master Movie (.MP4)",
+                    data=f,
+                    file_name=f"{script['title'].replace(' ', '_')}_Master.mp4",
+                    mime="video/mp4",
+                    type="primary",
+                    use_container_width=True
+                )
+
+        with s_col:
+            st.markdown("### 📜 Full Production Script & Voice Direction")
+            for sc in script["scenes"]:
+                st.markdown(
+                    f"**Scene {sc['scene_number']}** | `{sc.get('speaker_role')}` • *{sc['emotion']}* "
+                    f"(Pitch: `{sc.get('pitch', '+0Hz')}`, Speed: `{sc.get('rate', '+0%')}`)\n\n"
+                    f"> \"{sc['dialogue']}\""
+                )
+
+    except Exception as e:
+        st.error(f"Production Error: {e}")
