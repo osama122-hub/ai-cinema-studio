@@ -1,5 +1,5 @@
 import streamlit as st
-import asyncio
+from gtts import gTTS
 import json
 import os
 import tempfile
@@ -10,7 +10,7 @@ from io import BytesIO
 from PIL import Image, ImageDraw
 import numpy as np
 from scipy.io import wavfile
-import edge_tts
+from gtts import gTTS
 from google import genai
 from google.genai import types
 from moviepy.editor import (
