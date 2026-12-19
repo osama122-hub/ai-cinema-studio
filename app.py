@@ -17,10 +17,10 @@ from moviepy.editor import (
     concatenate_videoclips
 )
 
-st.set_page_config(page_title="AI Cinema Studio Pro", page_icon="🎬", layout="wide")
+st.set_page_config(page_title="AI Cinema Studio Global", page_icon="🎬", layout="wide")
 
-st.title("🎬 AI Cinema & Animation Studio Pro")
-st.caption("Multi-Character Casting • Emotional Voice Pitching • Dynamic Videography • Procedural Score • 9:16 TikTok Master")
+st.title("🎬 AI Cinema & Animation Studio")
+st.caption("Complete End-to-End Storyteller • Multi-Character Voice Acting • Consistent Visuals • Dynamic Cinematography • Emotional Score")
 
 VOICE_CAST = {
     "Narrator (Deep Male)": {"tld": "co.uk", "pitch_factor": 0.88},
@@ -41,22 +41,26 @@ VISUAL_STYLES = {
     "Studio Ghibli Watercolor": "Hand-painted Studio Ghibli anime style, lush warm watercolor background, nostalgic golden hour light, heartfelt atmosphere"
 }
 
-with st.sidebar:
-    st.header("🔑 Studio API Keys")
-    gemini_key = st.text_input("1. Google Gemini API Key (Required)", type="password")
-    hf_token = st.text_input("2. Hugging Face Token (Recommended - Fast GPU)", type="password", help="Free token from huggingface.co/settings/tokens for instant scene rendering")
+# Load global secrets if configured so public visitors can use the app with 1 click
+default_gemini = st.secrets.get("GEMINI_API_KEY", "") if hasattr(st, "secrets") else ""
+default_hf = st.secrets.get("HF_TOKEN", "") if hasattr(st, "secrets") else ""
 
-    st.divider()
+with st.sidebar:
     st.header("🎨 Direction & Aesthetics")
     style_label = st.selectbox("Animation / Film Style", list(VISUAL_STYLES.keys()))
-    aspect_ratio = st.selectbox("Format", ["9:16 TikTok / Reels (720x1280)", "16:9 YouTube Cinema (1280x720)"])
-    num_scenes = st.slider("Scene Count", min_value=4, max_value=10, value=6)
+    aspect_ratio = st.selectbox("Video Format", ["9:16 TikTok / Reels / Shorts (720x1280)", "16:9 YouTube Cinema (1280x720)"])
+    num_scenes = st.slider("Number of Scenes", min_value=4, max_value=10, value=6)
 
     st.divider()
-    st.header("🎼 Audio & Sound Design")
+    st.header("🎼 Audio & Subtitles")
     music_mood = st.selectbox("Background Score Mood", ["Melancholic Piano (Sad/Deep)", "Hopeful & Uplifting", "Tense & Suspenseful", "None"])
     music_volume = st.slider("Background Music Level", 0.0, 0.35, 0.14)
-    caption_style = st.selectbox("Subtitle Style", ["TikTok Bold Center-Bottom", "Cinematic Letterbox", "None"])
+    caption_style = st.selectbox("Caption Style", ["TikTok Bold Center-Bottom", "Cinematic Letterbox", "None"])
+
+    st.divider()
+    with st.expander("🔑 API Keys (Optional if Global Keys Set)", expanded=not bool(default_gemini)):
+        gemini_key = st.text_input("Google Gemini API Key", value=default_gemini, type="password")
+        hf_token = st.text_input("Hugging Face Token (Fast GPU)", value=default_hf, type="password")
 
 def generate_studio_script(client, idea, style_desc, scenes_count):
     available_roles = list(VOICE_CAST.keys())
@@ -108,7 +112,7 @@ def generate_studio_script(client, idea, style_desc, scenes_count):
             except Exception as e:
                 last_err = e
                 time.sleep(2)
-    raise Exception(f"Gemini Script Engine busy: {last_err}")
+    raise Exception(f"Script Engine busy: {last_err}")
 
 def generate_scene_visual(prompt_text, hf_key, width, height, seed):
     clean_prompt = f"{prompt_text}, no text, no subtitles, no watermark, ultra detailed"
@@ -136,14 +140,14 @@ def generate_scene_visual(prompt_text, hf_key, width, height, seed):
         model = "flux" if attempt % 2 == 0 else "turbo"
         url = base + "/prompt/" + encoded + f"?width={width}&height={height}&seed={seed}&nologo=true&model={model}"
         try:
-            time.sleep(4)
+            time.sleep(3)
             r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=75)
             if r.status_code == 200 and r.content:
                 return Image.open(BytesIO(r.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
         except Exception:
             pass
 
-    raise Exception("Visual servers are currently overloaded. Check your Hugging Face Token in the sidebar.")
+    raise Exception("Visual servers are currently busy. Please verify your Hugging Face Token.")
 
 def synthesize_dialogue(text, role_name, rate_str, pitch_str, out_mp3):
     profile = VOICE_CAST.get(role_name, {"tld": "com", "pitch_factor": 0.95})
@@ -197,25 +201,15 @@ def render_styled_frame(pil_img, text, style_choice):
     img = pil_img.copy()
     if style_choice == "None":
         return np.array(img)
-
     draw = ImageDraw.Draw(img, "RGBA")
     w, h = img.size
-
     if style_choice == "Cinematic Letterbox":
         bar_h = int(h * 0.11)
         draw.rectangle([(0, 0), (w, bar_h)], fill=(0, 0, 0, 255))
         draw.rectangle([(0, h - bar_h), (w, h)], fill=(0, 0, 0, 255))
-
     max_chars = 28 if w < h else 52
     words = text.split()
     lines, cur = [], []
     for word in words:
         cur.append(word)
         if len(" ".join(cur)) > max_chars:
-            lines.append(" ".join(cur[:-1]))
-            cur = [word]
-    if cur:
-        lines.append(" ".join(cur))
-
-    box_top = h - int(h * 0.24)
-    box_bottom = h - int(h * 0.08)
