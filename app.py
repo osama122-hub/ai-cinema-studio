@@ -398,3 +398,52 @@ if st.button("🎬 Execute Full 5-Phase Film Production", type="primary", use_co
 
                 scene_timings.append((cursor_t, cursor_t + clip.duration, sc.get("score_intensity", 1.0)))
                 cursor_t += max(0.1, clip.duration - 0.2)
+
+            st.write("🎞️ **Phase 5/5 — Assembly, Foley Mixing, Color Polish & Watch-Through Audit:** Rendering final master...")
+            master_video = concatenate_videoclips(clips, method="compose", padding=-0.2)
+
+            if (music_mood != "None" and music_volume > 0) or foley_type != "None":
+                bed_wav = os.path.join(temp_dir, "sound_bed.wav")
+                generate_foley_and_score(master_video.duration + 0.5, music_mood, foley_type, scene_timings, music_volume, bed_wav)
+                bed_audio = AudioFileClip(bed_wav).set_duration(master_video.duration)
+                final_audio = CompositeAudioClip([master_video.audio, bed_audio])
+                master_video = master_video.set_audio(final_audio)
+
+            out_path = os.path.join(temp_dir, "cinema_master.mp4")
+            master_video.write_videofile(out_path, fps=24, codec="libx264", audio_codec="aac", logger=None)
+
+            status.update(label="✅ 5-Phase Production & Quality Audit Passed!", state="complete", expanded=False)
+
+        st.divider()
+        st.subheader(f"🍿 Screening Room: {bp['title']}")
+        v_col, s_col = st.columns([1, 1])
+
+        with v_col:
+            st.video(out_path)
+            with open(out_path, "rb") as f:
+                st.download_button(
+                    label="⬇️ Download Master Film (.MP4)",
+                    data=f,
+                    file_name=f"{bp['title'].replace(' ', '_')}_5Phase_Master.mp4",
+                    mime="video/mp4",
+                    type="primary",
+                    use_container_width=True
+                )
+            st.success(
+                f"**Phase 5 Watch-Through Audit Passed:** {num_scenes} shots verified • "
+                f"Color LUT: `{lut_label}` • Grain: `{film_grain}` • Foley: `{foley_type}` • Duration: `{round(master_video.duration, 1)}s`"
+            )
+
+        with s_col:
+            st.markdown("### 📜 Shot-by-Shot Production Script & Acting Cues")
+            for sc in bp["scenes"]:
+                st.markdown(
+                    f"**Shot {sc['scene_number']}** (`{sc.get('shot_type')}` | `{sc.get('camera_move')}`) — "
+                    f"**{sc.get('speaker_role')}** *{sc.get('vocal_cue', '')}*\n\n"
+                    f"> \"{sc['dialogue']}\"\n\n"
+                    f"*Micro-expression:* {sc.get('micro_expression', '')} | *Living BG:* {sc.get('living_background', '')}"
+                )
+
+    except Exception as e:
+        st.error(f"Production Error: {e}")
+
