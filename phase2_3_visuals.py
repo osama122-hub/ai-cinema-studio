@@ -85,5 +85,5 @@ def generate_verified_image(prompt_text, width, height, seed, hf_key="", cf_acco
             errors.append(f"HF: {exc}")
 
     # Emergency local fallback so a movie never crashes mid-render
-    img = _local_cinematic_plate(prompt, width, height, seed)
-    return verify_image(img, width, height), f"Fallback ({errors[0][:40] if errors else 'Offline'})"
+    raise RuntimeError("Visual API failed: " + " | ".join(errors))
+
