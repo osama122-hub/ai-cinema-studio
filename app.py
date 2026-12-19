@@ -769,6 +769,7 @@ def synthesize_character_voice(
     )
 
     raw_mp3 = out_wav + "_raw.mp3"
+    decoded_wav = out_wav + "_dec.wav"
 
     try:
         tts = gTTS(
@@ -779,23 +780,28 @@ def synthesize_character_voice(
         )
         tts.save(raw_mp3)
 
-        audio_clip = AudioFileClip(raw_mp3)
+        # Decode MP3 directly with FFmpeg to avoid MoviePy/NumPy stack errors
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                raw_mp3,
+                "-ar",
+                "24000",
+                "-ac",
+                "2",
+                decoded_wav,
+            ],
+            capture_output=True,
+            check=True,
+        )
 
-        try:
-            fps = int(audio_clip.fps)
-            samples = audio_clip.to_soundarray(fps=fps)
-        finally:
-            audio_clip.close()
-
-        samples = np.asarray(samples, dtype=np.float32)
+        fps, raw_samples = wavfile.read(decoded_wav)
+        samples = raw_samples.astype(np.float32) / 32767.0
 
         if samples.ndim == 1:
             samples = np.column_stack([samples, samples])
-
-        if samples.shape[1] == 1:
-            samples = np.repeat(samples, 2, axis=1)
-
-        samples = samples[:, :2]
 
         pitch_factor = float(profile["pitch"])
 
@@ -820,7 +826,6 @@ def synthesize_character_voice(
             samples = samples / max(1.0, peak) * 0.92
 
         samples = np.clip(samples, -1.0, 1.0)
-
         stereo_int16 = (samples * 32767).astype(np.int16)
 
         wavfile.write(
@@ -832,12 +837,12 @@ def synthesize_character_voice(
         return out_wav
 
     finally:
-        if os.path.exists(raw_mp3):
-            try:
-                os.remove(raw_mp3)
-            except OSError:
-                pass
-
+        for tmp in (raw_mp3, decoded_wav):
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
 
 # ============================================================
 # PHASE 4 — PROCEDURAL SCORE AND AMBIENCE
