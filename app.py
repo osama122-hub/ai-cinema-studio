@@ -42,14 +42,14 @@ st.caption(
 )
 
 VOICE_CAST = {
-    "Narrator (Deep Male)": {"tld": "co.uk", "pitch": 0.88},
-    "Narrator (Warm Female)": {"tld": "com", "pitch": 1.04},
-    "Old Man / Wise Mentor": {"tld": "co.uk", "pitch": 0.83},
-    "Young Man / Hero": {"tld": "us", "pitch": 0.94},
-    "Young Woman / Emotional": {"tld": "com.au", "pitch": 1.08},
-    "Child / Innocent": {"tld": "ca", "pitch": 1.18},
-    "British Storyteller": {"tld": "co.uk", "pitch": 0.96},
-    "Dramatic Villain / Tense": {"tld": "co.za", "pitch": 0.81},
+    "Narrator (Deep Male)": {"tld": "co.uk", "pitch": 0.92},
+    "Narrator (Warm Female)": {"tld": "com", "pitch": 1.02},
+    "Old Man / Wise Mentor": {"tld": "co.uk", "pitch": 0.89},
+    "Young Man / Hero": {"tld": "us", "pitch": 0.96},
+    "Young Woman / Emotional": {"tld": "com.au", "pitch": 1.05},
+    "Child / Innocent": {"tld": "ca", "pitch": 1.09},
+    "British Storyteller": {"tld": "co.uk", "pitch": 0.97},
+    "Dramatic Villain / Tense": {"tld": "co.za", "pitch": 0.88},
 }
 
 VISUAL_STYLES = {
@@ -586,10 +586,8 @@ def create_local_atmospheric_frame(prompt, width, height, seed):
 
 
 def cloudflare_image(prompt, width, height, seed, account, token):
-    endpoint = (
-        "https://cloudflare.com"
-        f"{account}/ai/run/@cf/black-forest-labs/flux-1-schnell"
-    )
+    base = "https://cloudflare.com"
+    endpoint = f"{base}/client/v4/accounts/{account}/ai/run/@cf/black-forest-labs/flux-1-schnell"
 
     response = requests.post(
         endpoint,
@@ -598,7 +596,7 @@ def cloudflare_image(prompt, width, height, seed, account, token):
             "Content-Type": "application/json",
         },
         json={
-            "prompt": prompt,
+            "prompt": prompt[:1000],
             "num_steps": 6,
         },
         timeout=90,
