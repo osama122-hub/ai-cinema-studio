@@ -587,7 +587,7 @@ def create_local_atmospheric_frame(prompt, width, height, seed):
 
 def cloudflare_image(prompt, width, height, seed, account, token):
     endpoint = (
-        "https://api.cloudflare.com/client/v4/accounts/"
+        "https://cloudflare.com"
         f"{account}/ai/run/@cf/black-forest-labs/flux-1-schnell"
     )
 
@@ -599,9 +599,7 @@ def cloudflare_image(prompt, width, height, seed, account, token):
         },
         json={
             "prompt": prompt,
-            "width": width,
-            "height": height,
-            "seed": seed,
+            "num_steps": 6,
         },
         timeout=90,
     )
@@ -621,7 +619,6 @@ def cloudflare_image(prompt, width, height, seed, account, token):
 
     image_bytes = base64.b64decode(encoded)
     return Image.open(BytesIO(image_bytes)).convert("RGB")
-
 
 def huggingface_image(prompt, width, height, seed, token):
     from huggingface_hub import InferenceClient
