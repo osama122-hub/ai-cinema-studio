@@ -21,10 +21,11 @@ def cloudflare_image(prompt, account, token):
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
         },
-        json={
-            "prompt": prompt[:1500],
-            "num_steps": 4,
-        },
+     json={
+         "prompt": prompt[:1500],
+         "steps": 4,
+     },
+
         timeout=90,
     )
     if resp.status_code != 200:
