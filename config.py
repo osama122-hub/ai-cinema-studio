@@ -10,7 +10,6 @@ GEMINI_API_KEY = _secret("GEMINI_API_KEY")
 HF_TOKEN = _secret("HF_TOKEN")
 CF_ACCOUNT_ID = _secret("CF_ACCOUNT_ID")
 CF_API_TOKEN = _secret("CF_API_TOKEN")
-COLAB_GPU_URL = _secret("COLAB_GPU_URL")
 
 GEMINI_MODELS = [
     "gemini-3.5-flash",
@@ -30,43 +29,46 @@ VOICE_CAST = {
 }
 
 GENRE_MODES = {
-    "Emotional Short Film / Drama": "Deeply moving human drama, subtext-rich dialogue, emotional pauses, cinematic lighting, heartfelt resolution.",
-    "Funny Comedy Skit / Viral Humor": "Fast-paced comedy skit, witty jokes, exaggerated funny facial expressions, awkward pauses, comedic timing, hilarious twist ending.",
-    "2D Animated Story / Brand Ad (Foodpanda Style)": "Upbeat, colorful 2D vector storytelling, relatable everyday characters, energetic friendly dialogue, clear visual humor, memorable hook.",
-    "Action & Suspense Movie": "High-stakes thriller, tense confrontation, sharp fast dialogue, dramatic shadows, urgent pacing, cliffhanger climax.",
-    "Kids & Family Cartoon Adventure": "Wholesome, imaginative animated adventure, warm humor, expressive cartoon reactions, uplifting moral.",
+    "Hollywood Short Film / Emotional Drama": "Deeply moving Hollywood cinema drama, natural subtext-rich dialogue, dramatic pauses, strong emotional payoff.",
+    "Bollywood Cinema / Family & Romance": "Vibrant Bollywood cinematic storytelling, heartfelt family emotions, dramatic turning points, poetic dialogue, grand atmosphere.",
+    "2D Brand Commercial (Foodpanda Style)": "Upbeat, colorful 2D brand storytelling, relatable everyday hero, witty energetic dialogue, clear problem-solution hook.",
+    "Classic 3D Cartoon (Mickey / Pixar Style)": "Expressive slapstick and heartwarming cartoon adventure, exaggerated funny reactions, bouncy comedic timing, family moral.",
+    "Single-Presenter Awareness / Explainer Video": "Direct-to-camera authoritative yet warm presenter speaking clearly to the audience, illustrating real-world facts and solutions.",
+    "Funny Comedy Skit / Viral Humor": "Fast-paced comedy skit, sharp punchlines, awkward pauses, exaggerated expressions, hilarious twist ending.",
+    "Action & Suspense Thriller": "High-stakes thriller, tense confrontation, crisp fast dialogue, dramatic shadows, urgent pacing.",
 }
 
 VISUAL_STYLES = {
-    "3D Animated Feature Film": (
-        "high-quality stylized 3D animated feature film, expressive faces, "
-        "detailed materials, cinematic volumetric lighting"
+    "3D Animated Feature Film (Pixar / Mickey Style)": (
+        "high-quality stylized 3D animated feature film, big expressive cartoon eyes, "
+        "smooth sculpted surfaces, cinematic volumetric lighting, 8k render"
     ),
-    "2D Flat Vector Animation (Foodpanda Style)": (
+    "2D Flat Vector Animation (Foodpanda Brand Style)": (
         "modern 2D flat vector character animation, bold clean outlines, vibrant coral and warm colors, "
-        "expressive cartoon faces, smooth commercial illustration style, Behance award-winning 2D art"
+        "expressive cartoon faces, commercial illustration style, Behance award-winning 2D art"
+    ),
+    "Bollywood Grand Cinema": (
+        "rich Bollywood 35mm cinema still, warm golden festive lighting, vibrant colors, "
+        "expressive emotional acting, shallow depth of field, cinematic framing"
+    ),
+    "Hollywood 35mm Live-Action": (
+        "35mm anamorphic Hollywood cinema still, natural skin texture, "
+        "moody chiaroscuro lighting, shallow depth of field, film grain"
+    ),
+    "Single-Presenter Studio / Real-World": (
+        "clean 4K studio camera shot of an expressive human presenter speaking naturally, "
+        "soft key lighting, realistic modern background, crisp focus"
     ),
     "Japanese Anime Cinema": (
         "beautiful Japanese animated cinema, detailed painted backgrounds, "
-        "expressive characters, atmospheric skies, cinematic lighting"
-    ),
-    "Hollywood 35mm Live-Action": (
-        "35mm anamorphic live-action cinema still, natural skin texture, "
-        "shallow depth of field, cinematic lighting"
-    ),
-    "Watercolor Animation": (
-        "hand-painted watercolor animation, rich painted environments, "
-        "soft textures, warm atmospheric light"
-    ),
-    "Dark Graphic Novel / Noir": (
-        "cinematic graphic novel illustration, dramatic ink shadows, "
-        "strong composition, restrained neon and amber highlights"
+        "expressive characters, atmospheric skies, Makoto Shinkai lighting"
     ),
 }
 
 COLOR_LUTS = {
     "Warm Golden Nostalgia": (1.06, 1.02, 0.92, 1.08),
     "Moody Teal & Amber Cinema": (0.96, 1.00, 1.08, 1.12),
+    "Vibrant Commercial Pop": (1.05, 1.04, 1.04, 1.10),
     "Crisp Natural Daylight": (1.00, 1.00, 1.00, 1.04),
     "Somber Cold Rain": (0.90, 0.96, 1.10, 1.06),
 }
