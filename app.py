@@ -17,6 +17,7 @@ with st.sidebar:
     genre_label = st.selectbox("Story Genre / Format", list(GENRE_MODES.keys()))
     style_label = st.selectbox("Visual / Animation Style", list(VISUAL_STYLES.keys()))
     real_video = st.checkbox("Animate Characters into Moving Video Clips (Wan2.1 GPU)", value=True)
+    colab_url = st.text_input("Free Colab GPU Video URL (loca.lt)", placeholder="https://loca.lt")
     num_shots = st.slider("Film Length (Shots)", 4, 12, 8)
     aspect_ratio = st.selectbox("Screen Format", ["9:16 TikTok / Reels / Shorts (720x1280)", "16:9 YouTube Cinema (1280x720)"])
 
