@@ -6,12 +6,13 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 from scipy.io import wavfile
 from moviepy.editor import (
-    ImageClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips
+    ImageClip, VideoFileClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips, vfx
 )
 from config import COLOR_LUTS
 from character_rig import CharacterRigAnimator
 from phase2_3_visuals import generate_verified_image
 from phase4_audio import synthesize_character_voice, generate_foley_and_score
+from media_harvester import harvest_pixabay_video
 
 def _load_font(size):
     for p in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf"):
@@ -21,9 +22,9 @@ def _load_font(size):
             pass
     return ImageFont.load_default()
 
-def _grade_pil(pil_img, lut_name, grain_amt):
+def _grade_arr(arr_rgb, lut_name, grain_amt):
     rm, gm, bm, contrast = COLOR_LUTS.get(lut_name, (1.0, 1.0, 1.0, 1.0))
-    arr = np.asarray(pil_img.convert("RGB"), dtype=np.float32).copy()
+    arr = arr_rgb.astype(np.float32).copy()
     arr[:, :, 0] *= rm
     arr[:, :, 1] *= gm
     arr[:, :, 2] *= bm
@@ -84,76 +85,77 @@ def _draw_clean_captions(pil_img, text, active_word_idx, cap_style):
         y += lh
     return np.asarray(img)
 
-def build_self_owned_shot(graded_pil, text, role_name, wav_path, settings, move="zoom_in", hold=0.6, seed=10):
+def build_shot_clip(pil_img, harvested_mp4, text, role_name, wav_path, settings, move="zoom_in", hold=0.6):
     aud = AudioFileClip(wav_path)
     speech_dur = max(1.0, aud.duration)
     dur = max(4.0, speech_dur + float(hold))
-    base_arr = np.asarray(graded_pil)
-    fh, fw = base_arr.shape[:2]
+    w, h = settings["size"]
     words = text.split()
+
+    # 1. Real Natural Video Clip from Pixabay Harvester
+    if harvested_mp4 and os.path.exists(harvested_mp4):
+        raw_vid = VideoFileClip(harvested_mp4).without_audio()
+        # Center-crop to match exact 9:16 or 16:9 aspect ratio cleanly
+        vw, vh = raw_vid.size
+        target_ratio = w / float(h)
+        if (vw / float(vh)) > target_ratio:
+            new_w = int(vh * target_ratio)
+            x0 = (vw - new_w) // 2
+            raw_vid = raw_vid.crop(x1=x0, y1=0, x2=x0 + new_w, y2=vh)
+        else:
+            new_h = int(vw / target_ratio)
+            y0 = (vh - new_h) // 2
+            raw_vid = raw_vid.crop(x1=0, y1=y0, x2=vw, y2=y0 + new_h)
+        raw_vid = raw_vid.resize((w, h))
+
+        if raw_vid.duration < dur:
+            raw_vid = raw_vid.fx(vfx.loop, duration=dur)
+        else:
+            raw_vid = raw_vid.subclip(0, dur)
+
+        def style_video_frame(get_frame, t):
+            graded = _grade_arr(get_frame(t), settings["lut"], settings["grain"])
+            active_idx = int((t / speech_dur) * len(words)) if (words and t <= speech_dur) else -1
+            return _draw_clean_captions(graded, text if t <= speech_dur + 0.3 else "", active_idx, settings["captions"])
+
+        clip = raw_vid.fl(style_video_frame).set_audio(aud)
+        return clip, aud, raw_vid
+
+    # 2. Self-Owned OpenCV Lip-Sync & 2.5D Parallax Character Animation
+    base_arr = np.asarray(_grade_arr(np.asarray(pil_img), settings["lut"], settings["grain"]))
     voice_env = _extract_audio_envelope(wav_path, fps=24)
     is_narrator = "Narrator" in role_name
     rig = CharacterRigAnimator(base_arr)
 
-    yy, xx = np.mgrid[0:fh, 0:fw]
-    subject_mask = np.exp(-(((xx - fw * 0.5) / (fw * 0.38)) ** 2 + ((yy - fh * 0.48) / (fh * 0.40)) ** 2))
-    subject_mask = subject_mask[:, :, None].astype(np.float32)
-
-    rng = np.random.default_rng(seed)
-    px = rng.integers(0, fw, size=35)
-    py = rng.integers(0, fh, size=35)
-    vx = rng.uniform(-16, -5, size=35) if settings["foley"] == "Rain" else rng.uniform(-8, 8, size=35)
-    vy = rng.uniform(160, 280, size=35) if settings["foley"] == "Rain" else rng.uniform(12, 36, size=35)
-
-    def make_frame(t):
+    def anim_frame(t):
         p = min(1.0, max(0.0, t / dur))
         frame_idx = min(len(voice_env) - 1, int(t * 24))
         speak_energy = voice_env[frame_idx] if voice_env else 0.0
         acted = rig.render_animated_character(t, speak_energy, is_narrator=is_narrator)
 
-        bg_scale = 1.0 + 0.07 * p if move in ("zoom_in", "pan_left") else 1.07 - 0.07 * p
-        bg_w, bg_h = int(fw / bg_scale), int(fh / bg_scale)
-        bx1 = max(0, min(fw - bg_w, int((fw - bg_w) * (0.5 + (0.20 * (p - 0.5) if "pan" in move else 0.0)))))
-        by1 = (fh - bg_h) // 2
-        bg_layer = cv2.resize(base_arr[by1:by1 + bg_h, bx1:bx1 + bg_w], (fw, fh), interpolation=cv2.INTER_LINEAR)
-
-        breath = np.sin(2 * np.pi * 0.45 * t) * 2.5
-        fg_scale = 1.02 + 0.13 * p + (speak_energy * 0.02)
-        fg_w, fg_h = int(fw / fg_scale), int(fh / fg_scale)
-        fx1 = max(0, min(fw - fg_w, (fw - fg_w) // 2))
-        fy1 = max(0, min(fh - fg_h, int((fh - fg_h) // 2 + breath)))
-        fg_layer = cv2.resize(acted[fy1:fy1 + fg_h, fx1:fx1 + fg_w], (fw, fh), interpolation=cv2.INTER_LINEAR)
-
-        comp = (fg_layer * subject_mask + bg_layer * (1.0 - subject_mask)).astype(np.uint8)
-        frame_pil = Image.fromarray(comp)
-
-        if settings["foley"] != "None":
-            p_draw = ImageDraw.Draw(frame_pil, "RGBA")
-            for i in range(35):
-                cx = int((px[i] + vx[i] * t) % fw)
-                cy = int((py[i] + vy[i] * t) % fh)
-                if settings["foley"] == "Rain":
-                    p_draw.line([(cx, cy), (cx - 3, cy + 15)], fill=(210, 230, 255, 80), width=2)
-                else:
-                    p_draw.ellipse([(cx, cy), (cx + 3, cy + 3)], fill=(255, 248, 220, 55))
-
+        s = 1.0 + 0.12 * p if move in ("zoom_in", "pan_left") else 1.12 - 0.12 * p
+        cw, ch = int(w / s), int(h / s)
+        x1, y1 = (w - cw) // 2, (h - ch) // 2
+        frame_pil = Image.fromarray(cv2.resize(acted[y1:y1 + ch, x1:x1 + cw], (w, h), interpolation=cv2.INTER_LINEAR))
         active_idx = int((t / speech_dur) * len(words)) if (words and t <= speech_dur) else -1
         return _draw_clean_captions(frame_pil, text if t <= speech_dur + 0.3 else "", active_idx, settings["captions"])
 
-    clip = ImageClip(base_arr).set_duration(dur).fl(lambda gf, t: make_frame(t)).set_audio(aud)
-    return clip, aud
+    clip = ImageClip(base_arr).set_duration(dur).fl(lambda gf, t: anim_frame(t)).set_audio(aud)
+    return clip, aud, None
 
 def render_episode_video(bp, ep_data, settings, keys, status_cb):
     w, h = settings["size"]
     style_desc = settings["style_desc"]
     char_bible = " ".join(f"{k}: {v}." for k, v in bp.get("characters", {}).items())
+    engine_mode = settings.get("engine_mode", "Hybrid (Real Video + AI Characters)")
 
     with tempfile.TemporaryDirectory() as tmp:
-        clips, auds, timings, previews = [], [], [], []
+        clips, auds, extra_vids, timings, previews = [], [], [], [], []
+        used_vid_ids = set()
         master = None
         cursor = 0.0
         try:
-            if settings["gen_plates"]:
+            if settings["gen_plates"] and "Real Natural Video Only" not in engine_mode:
                 status_cb("🌍 Locking Master Character Reference Sheet...")
                 lead = next(iter(bp["characters"]))
                 c_img, c_src = generate_verified_image(
@@ -166,24 +168,42 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
             for idx, sc in enumerate(scenes):
                 sn = sc["scene_number"]
                 role = sc["speaker_role"]
-                status_cb(f"🎨 Shot {sn}/{len(scenes)} — Rigging facial lip-sync, eye blinks & {role} voice...")
-                v_prompt = (
-                    f"{sc['shot_type']}, {sc['location_time']}. LOCKED CHARACTERS: {char_bible} "
-                    f"SCENE ACTION: {sc['visual_prompt']}. Micro-expression: {sc['micro_expression']}. "
-                    f"Living background: {sc['living_background']}. Art style: {style_desc}"
+                use_real_video = (
+                    "Real Natural Video Only" in engine_mode
+                    or ("Hybrid" in engine_mode and (idx % 2 == 0 or "Narrator" in role))
                 )
-                seed = 900 + (ep_data["episode_number"] * 20) + idx
-                img, src = generate_verified_image(v_prompt, w, h, seed, keys["hf"], keys["cf_id"], keys["cf_tok"])
-                previews.append((f"Shot {sn} ({src})", img))
+
+                harvested_mp4 = None
+                img = None
+                src_label = ""
+
+                if use_real_video and keys.get("pixabay", "").strip():
+                    status_cb(f"🎥 Shot {sn}/{len(scenes)} — Harvesting natural HD video clip...")
+                    vid_p = os.path.join(tmp, f"harv_{sn}.mp4")
+                    harvested_mp4 = harvest_pixabay_video(
+                        f"{sc['visual_prompt']} {sc['living_background']}", keys["pixabay"], w, h, vid_p, used_vid_ids
+                    )
+                    if harvested_mp4:
+                        src_label = "Pixabay HD Video"
+
+                if not harvested_mp4:
+                    status_cb(f"🎨 Shot {sn}/{len(scenes)} — Rigging AI character & {role} voice...")
+                    v_prompt = (
+                        f"{sc['shot_type']}, {sc['location_time']}. LOCKED CHARACTERS: {char_bible} "
+                        f"SCENE ACTION: {sc['visual_prompt']}. Micro-expression: {sc['micro_expression']}. "
+                        f"Living background: {sc['living_background']}. Art style: {style_desc}"
+                    )
+                    seed = 900 + (ep_data["episode_number"] * 20) + idx
+                    img, src_label = generate_verified_image(v_prompt, w, h, seed, keys["hf"], keys["cf_id"], keys["cf_tok"])
+                    previews.append((f"Shot {sn} ({src_label})", img))
 
                 wav_p = os.path.join(tmp, f"v_{sn}.wav")
                 synthesize_character_voice(sc["dialogue"], role, sc["pitch_shift"], wav_p)
-                graded_pil = _grade_pil(img, settings["lut"], settings["grain"])
-                clip, aud = build_self_owned_shot(
-                    graded_pil, sc["dialogue"], role, wav_p, settings, sc["camera_move"], sc["hold_seconds"], seed=sn
-                )
+                clip, aud, raw_v = build_shot_clip(img, harvested_mp4, sc["dialogue"], role, wav_p, settings, sc["camera_move"], sc["hold_seconds"])
                 clips.append(clip)
                 auds.append(aud)
+                if raw_v:
+                    extra_vids.append(raw_v)
                 timings.append((cursor, cursor + clip.duration, sc["score_intensity"]))
                 cursor += clip.duration
 
@@ -193,37 +213,3 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
                 bed_p = os.path.join(tmp, "bed.wav")
                 generate_foley_and_score(master.duration, settings["mood"], settings["foley"], timings, settings["vol"], bed_p)
                 bed_a = AudioFileClip(bed_p).set_duration(master.duration)
-                auds.append(bed_a)
-                master = master.set_audio(CompositeAudioClip([master.audio, bed_a]).set_duration(master.duration))
-
-            status_cb("🎞️ Exporting Final HD MP4 Chapter...")
-            out_mp4 = os.path.join(tmp, "ep.mp4")
-            master.write_videofile(out_mp4, fps=24, codec="libx264", audio_codec="aac", logger=None)
-            with open(out_mp4, "rb") as f:
-                return f.read(), float(master.duration), previews
-        finally:
-            if master:
-                master.close()
-            for c in clips:
-                c.close()
-            for a in auds:
-                a.close()
-
-def merge_movie_chapters(chapter_bytes_list):
-    """Zero-RAM FFmpeg stream-copy merger to combine unlimited chapters into one long movie."""
-    with tempfile.TemporaryDirectory() as tmp:
-        list_txt = os.path.join(tmp, "chapters.txt")
-        with open(list_txt, "w", encoding="utf-8") as lf:
-            for idx, b_data in enumerate(chapter_bytes_list):
-                p = os.path.join(tmp, f"part_{idx}.mp4")
-                with open(p, "wb") as pf:
-                    pf.write(b_data)
-                lf.write(f"file '{p}'\n")
-        merged_mp4 = os.path.join(tmp, "full_feature_movie.mp4")
-        subprocess.run(
-            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_txt, "-c", "copy", merged_mp4],
-            capture_output=True,
-            check=True,
-        )
-        with open(merged_mp4, "rb") as f:
-            return f.read()
