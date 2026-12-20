@@ -10,6 +10,7 @@ GEMINI_API_KEY = _secret("GEMINI_API_KEY")
 HF_TOKEN = _secret("HF_TOKEN")
 CF_ACCOUNT_ID = _secret("CF_ACCOUNT_ID")
 CF_API_TOKEN = _secret("CF_API_TOKEN")
+COLAB_GPU_URL = _secret("COLAB_GPU_URL")
 
 GEMINI_MODELS = [
     "gemini-3.5-flash",
