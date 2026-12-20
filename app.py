@@ -2,7 +2,7 @@ import re
 import streamlit as st
 from google import genai
 from config import (
-    GEMINI_API_KEY, HF_TOKEN, CF_ACCOUNT_ID, CF_API_TOKEN,
+    GEMINI_API_KEY, HF_TOKEN, CF_ACCOUNT_ID, CF_API_TOKEN, PIXABAY_API_KEY,
     VISUAL_STYLES, COLOR_LUTS, GENRE_MODES
 )
 from phase1_script import research_and_build_short_film
@@ -10,15 +10,23 @@ from phase5_render import render_episode_video, merge_movie_chapters
 
 st.set_page_config(page_title="AI Cinema Factory", page_icon="🎬", layout="wide")
 st.title("🎬 AI Cinema & Animation Factory")
-st.caption("100% Self-Contained Studio • Hollywood & Bollywood • 2D Brand Ads • 3D Cartoons • Awareness Videos • Chapter Merger")
+st.caption("Hybrid Real HD Video Harvester + Lip-Synced AI Characters • Hollywood & Bollywood • 2D Brand Ads • Chapter Merger")
 
 if "saved_chapters" not in st.session_state:
     st.session_state["saved_chapters"] = []
 
 with st.sidebar:
-    st.header("🎭 Genre & Animation Style")
+    st.header("🎭 Production Engine & Genre")
+    engine_mode = st.selectbox(
+        "Visual Production Engine",
+        [
+            "Hybrid (Real HD Video + AI Characters)",
+            "Real Natural Video Only (Pixabay Harvester)",
+            "AI Animated Cartoons & Characters Only",
+        ],
+    )
     genre_label = st.selectbox("Production Format / Genre", list(GENRE_MODES.keys()))
-    style_label = st.selectbox("Visual / Animation Style", list(VISUAL_STYLES.keys()))
+    style_label = st.selectbox("AI Character / Art Style", list(VISUAL_STYLES.keys()))
     num_shots = st.slider("Chapter / Short Film Length (Shots)", 4, 12, 8)
     aspect_ratio = st.selectbox("Screen Format", ["9:16 TikTok / Reels / Shorts (720x1280)", "16:9 YouTube / Cinema (1280x720)"])
 
@@ -35,6 +43,7 @@ with st.sidebar:
     st.divider()
     with st.expander("🔑 API Keys", expanded=not bool(GEMINI_API_KEY)):
         gemini_key = st.text_input("Google Gemini API Key", value=GEMINI_API_KEY, type="password")
+        pixabay_key = st.text_input("Pixabay API Key (Real HD Videos)", value=PIXABAY_API_KEY, type="password")
         cf_account = st.text_input("Cloudflare Account ID", value=CF_ACCOUNT_ID, type="password")
         cf_token = st.text_input("Cloudflare API Token", value=CF_API_TOKEN, type="password")
         hf_token = st.text_input("Hugging Face Token (Backup)", value=HF_TOKEN, type="password")
@@ -44,7 +53,7 @@ tab_create, tab_merge = st.tabs(["🎥 1. Create Film / Brand Ad / Chapter", f"�
 with tab_create:
     story_prompt = st.text_area(
         "✍️ Enter your idea (Hollywood/Bollywood movie chapter, Foodpanda-style 2D ad, 3D cartoon, or awareness video):",
-        placeholder="Example: A humorous 2D animated Foodpanda-style story where a sleepy programmer orders midnight biryani during a power outage, and a cheerful delivery rider saves the day...",
+        placeholder="Example: A moving awareness video about saving clean mountain water in northern Pakistan, showing flowing glacial rivers, rainstorms, and a local teacher inspiring students...",
         height=100,
     )
 
@@ -55,6 +64,7 @@ with tab_create:
 
         settings = {
             "size": (720, 1280) if "9:16" in aspect_ratio else (1280, 720),
+            "engine_mode": engine_mode,
             "style_desc": VISUAL_STYLES[style_label],
             "lut": lut_label,
             "grain": film_grain,
@@ -64,10 +74,10 @@ with tab_create:
             "foley": foley_type,
             "vol": music_volume,
         }
-        keys = {"hf": hf_token, "cf_id": cf_account, "cf_tok": cf_token}
+        keys = {"hf": hf_token, "cf_id": cf_account, "cf_tok": cf_token, "pixabay": pixabay_key}
 
         try:
-            with st.status("🎥 Running Autonomous Research, 3-Pass Script Review & Animation...", expanded=True) as status:
+            with st.status("🎥 Running Autonomous Research, Media Harvesting & Animation...", expanded=True) as status:
                 client = genai.Client(api_key=gemini_key.strip())
                 bp = research_and_build_short_film(
                     client, story_prompt.strip(), settings["style_desc"], GENRE_MODES[genre_label], num_shots, st.write
@@ -75,10 +85,11 @@ with tab_create:
                 ep_data = bp["episodes"][0]
                 mp4_bytes, dur, previews = render_episode_video(bp, ep_data, settings, keys, st.write)
 
-                cols = st.columns(min(len(previews), 4))
-                for i, (cap, p_img) in enumerate(previews):
-                    with cols[i % len(cols)]:
-                        st.image(p_img, caption=cap, use_container_width=True)
+                if previews:
+                    cols = st.columns(min(len(previews), 4))
+                    for i, (cap, p_img) in enumerate(previews):
+                        with cols[i % len(cols)]:
+                            st.image(p_img, caption=cap, use_container_width=True)
 
                 st.session_state["film_result"] = {"bp": bp, "bytes": mp4_bytes, "duration": dur}
                 status.update(label="✅ Production Complete!", state="complete", expanded=False)
