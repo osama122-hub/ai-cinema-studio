@@ -212,3 +212,9 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
                 return f.read(), float(master.duration), previews
         finally:
             if master:
+                master.close()
+            for c in clips:
+                c.close()
+            for a in auds:
+                a.close()
+
