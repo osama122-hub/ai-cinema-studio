@@ -5,11 +5,11 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 from scipy.io import wavfile
 from moviepy.editor import (
-    ImageClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips
+    ImageClip, VideoFileClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips, vfx
 )
 from config import COLOR_LUTS
 from character_rig import CharacterRigAnimator
-from phase2_3_visuals import generate_verified_image
+from phase2_3_visuals import generate_verified_image, animate_shot_to_video
 from phase4_audio import synthesize_character_voice, generate_foley_and_score
 
 def _load_font(size):
@@ -20,9 +20,9 @@ def _load_font(size):
             pass
     return ImageFont.load_default()
 
-def _grade_pil(pil_img, lut_name, grain_amt):
+def _grade_arr(arr_rgb, lut_name, grain_amt):
     rm, gm, bm, contrast = COLOR_LUTS.get(lut_name, (1.0, 1.0, 1.0, 1.0))
-    arr = np.asarray(pil_img.convert("RGB"), dtype=np.float32).copy()
+    arr = arr_rgb.astype(np.float32).copy()
     arr[:, :, 0] *= rm
     arr[:, :, 1] *= gm
     arr[:, :, 2] *= bm
@@ -37,7 +37,7 @@ def _extract_audio_envelope(wav_path, fps=24):
     step = max(1, int(sr / fps))
     return [float(np.mean(mono[i:i + step])) for i in range(0, len(mono), step)]
 
-def _draw_karaoke_captions(pil_img, text, active_word_idx, cap_style):
+def _draw_clean_captions(pil_img, text, active_word_idx, cap_style):
     if cap_style == "None" or not text.strip():
         return np.asarray(pil_img)
 
@@ -50,7 +50,7 @@ def _draw_karaoke_captions(pil_img, text, active_word_idx, cap_style):
         draw.rectangle([(0, 0), (w, bar)], fill=(0, 0, 0, 255))
         draw.rectangle([(0, h - bar), (w, h)], fill=(0, 0, 0, 255))
 
-    font = _load_font(max(22, int(w * 0.038)))
+    font = _load_font(max(24, int(w * 0.042)))
     max_w = w - int(w * 0.14)
     words = text.split()
     lines, cur = [], []
@@ -67,89 +67,66 @@ def _draw_karaoke_captions(pil_img, text, active_word_idx, cap_style):
     lines = lines[:3]
 
     lh = int(font.size * 1.38)
-    bh = lh * len(lines) + 28
-    bb = h - int(h * 0.11)
-    bt = max(int(h * 0.58), bb - bh)
-    bl = int(w * 0.06)
-    draw.rounded_rectangle([(bl, bt), (w - bl, bb)], radius=16, fill=(5, 8, 15, 200))
-
-    y = bt + 14
+    y = h - int(h * 0.14) - (lh * len(lines))
     space_w = draw.textbbox((0, 0), " ", font=font)[2]
+
     for line_items in lines:
         full_line = " ".join(x[1] for x in line_items)
         tw = draw.textbbox((0, 0), full_line, font=font)[2]
         x = (w - tw) // 2
         for w_idx, w_str in line_items:
-            color = (255, 215, 64, 255) if w_idx == active_word_idx else (255, 250, 240, 255)
-            draw.text((x + 2, y + 2), w_str, font=font, fill=(0, 0, 0, 255))
+            color = (255, 215, 64, 255) if w_idx == active_word_idx else (255, 255, 255, 255)
+            for ox, oy in ((-2, 2), (2, 2), (-2, -2), (2, -2)):
+                draw.text((x + ox, y + oy), w_str, font=font, fill=(0, 0, 0, 230))
             draw.text((x, y), w_str, font=font, fill=color)
             x += draw.textbbox((0, 0), w_str, font=font)[2] + space_w
         y += lh
     return np.asarray(img)
 
-def build_rigged_character_shot(graded_pil, text, role_name, wav_path, move="zoom_in", hold=0.6, cap_style="TikTok Bold Safe-Zone", foley="None", seed=10):
+def build_shot_clip(pil_img, video_mp4, text, role_name, wav_path, settings, move="zoom_in", hold=0.6):
     aud = AudioFileClip(wav_path)
     speech_dur = max(1.0, aud.duration)
     dur = max(4.0, speech_dur + float(hold))
-    base_arr = np.asarray(graded_pil)
-    fh, fw = base_arr.shape[:2]
+    w, h = settings["size"]
     words = text.split()
+
+    # 1. Primary: Real Moving Video Clip from Free Colab T4 GPU
+    if video_mp4 and os.path.exists(video_mp4):
+        raw_vid = VideoFileClip(video_mp4).resize((w, h))
+        if raw_vid.duration < dur:
+            raw_vid = raw_vid.fx(vfx.loop, duration=dur)
+        else:
+            raw_vid = raw_vid.subclip(0, dur)
+
+        def style_video_frame(get_frame, t):
+            graded = _grade_arr(get_frame(t), settings["lut"], settings["grain"])
+            active_idx = int((t / speech_dur) * len(words)) if (words and t <= speech_dur) else -1
+            return _draw_clean_captions(graded, text if t <= speech_dur + 0.3 else "", active_idx, settings["captions"])
+
+        clip = raw_vid.fl(style_video_frame).set_audio(aud)
+        return clip, aud, raw_vid
+
+    # 2. Backup: Self-Contained OpenCV Lip-Sync & 2.5D Parallax Rig
+    base_arr = np.asarray(_grade_arr(np.asarray(pil_img), settings["lut"], settings["grain"]))
     voice_env = _extract_audio_envelope(wav_path, fps=24)
     is_narrator = "Narrator" in role_name
-
-    # Initialize our own Facial Lip-Sync, Eye-Blink & Head-Motion Rig
     rig = CharacterRigAnimator(base_arr)
 
-    yy, xx = np.mgrid[0:fh, 0:fw]
-    subject_mask = np.exp(-(((xx - fw * 0.5) / (fw * 0.38)) ** 2 + ((yy - fh * 0.48) / (fh * 0.40)) ** 2))
-    subject_mask = subject_mask[:, :, None].astype(np.float32)
-
-    rng = np.random.default_rng(seed)
-    px = rng.integers(0, fw, size=45)
-    py = rng.integers(0, fh, size=45)
-    vx = rng.uniform(-18, -6, size=45) if foley == "Rain" else rng.uniform(-10, 10, size=45)
-    vy = rng.uniform(180, 320, size=45) if foley == "Rain" else rng.uniform(15, 45, size=45)
-
-    def make_frame(t):
+    def fallback_frame(t):
         p = min(1.0, max(0.0, t / dur))
         frame_idx = min(len(voice_env) - 1, int(t * 24))
         speak_energy = voice_env[frame_idx] if voice_env else 0.0
+        acted = rig.render_animated_character(t, speak_energy, is_narrator=is_narrator)
 
-        # Animate lip-sync, eye blinks & head tilt on the character
-        acted_arr = rig.render_animated_character(t, speak_energy, is_narrator=is_narrator)
+        s = 1.0 + 0.12 * p if move in ("zoom_in", "pan_left") else 1.12 - 0.12 * p
+        cw, ch = int(w / s), int(h / s)
+        x1, y1 = (w - cw) // 2, (h - ch) // 2
+        frame_pil = Image.fromarray(cv2.resize(acted[y1:y1 + ch, x1:x1 + cw], (w, h), interpolation=cv2.INTER_LINEAR))
+        active_idx = int((t / speech_dur) * len(words)) if (words and t <= speech_dur) else -1
+        return _draw_clean_captions(frame_pil, text if t <= speech_dur + 0.3 else "", active_idx, settings["captions"])
 
-        # 2.5D Parallax Camera Depth
-        bg_scale = 1.0 + 0.07 * p if move in ("zoom_in", "pan_left") else 1.07 - 0.07 * p
-        bg_w, bg_h = int(fw / bg_scale), int(fh / bg_scale)
-        bx1 = max(0, min(fw - bg_w, int((fw - bg_w) * (0.5 + (0.22 * (p - 0.5) if "pan" in move else 0.0)))))
-        by1 = (fh - bg_h) // 2
-        bg_layer = cv2.resize(base_arr[by1:by1 + bg_h, bx1:bx1 + bg_w], (fw, fh), interpolation=cv2.INTER_LINEAR)
-
-        breath = np.sin(2 * np.pi * 0.45 * t) * 2.5
-        fg_scale = 1.02 + 0.14 * p + (speak_energy * 0.02)
-        fg_w, fg_h = int(fw / fg_scale), int(fh / fg_scale)
-        fx1 = max(0, min(fw - fg_w, (fw - fg_w) // 2))
-        fy1 = max(0, min(fh - fg_h, int((fh - fg_h) // 2 + breath)))
-        fg_layer = cv2.resize(acted_arr[fy1:fy1 + fg_h, fx1:fx1 + fg_w], (fw, fh), interpolation=cv2.INTER_LINEAR)
-
-        comp = (fg_layer * subject_mask + bg_layer * (1.0 - subject_mask)).astype(np.uint8)
-        frame_pil = Image.fromarray(comp)
-
-        # Living Rain Streaks or Dust Motes
-        p_draw = ImageDraw.Draw(frame_pil, "RGBA")
-        for i in range(45):
-            cx = int((px[i] + vx[i] * t) % fw)
-            cy = int((py[i] + vy[i] * t) % fh)
-            if foley == "Rain":
-                p_draw.line([(cx, cy), (cx - 3, cy + 16)], fill=(210, 230, 255, 85), width=2)
-            else:
-                p_draw.ellipse([(cx, cy), (cx + 3, cy + 3)], fill=(255, 248, 220, 60))
-
-        active_idx = int((t / speech_dur) * len(words)) if words else -1
-        return _draw_karaoke_captions(frame_pil, text, active_idx, cap_style)
-
-    clip = ImageClip(base_arr).set_duration(dur).fl(lambda gf, t: make_frame(t)).set_audio(aud)
-    return clip, aud
+    clip = ImageClip(base_arr).set_duration(dur).fl(lambda gf, t: fallback_frame(t)).set_audio(aud)
+    return clip, aud, None
 
 def render_episode_video(bp, ep_data, settings, keys, status_cb):
     w, h = settings["size"]
@@ -157,7 +134,7 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
     char_bible = " ".join(f"{k}: {v}." for k, v in bp.get("characters", {}).items())
 
     with tempfile.TemporaryDirectory() as tmp:
-        clips, auds, timings, previews = [], [], [], []
+        clips, auds, extra_vids, timings, previews = [], [], [], [], []
         master = None
         cursor = 0.0
         try:
@@ -174,8 +151,7 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
             for idx, sc in enumerate(scenes):
                 sn = sc["scene_number"]
                 role = sc["speaker_role"]
-                status_cb(f"🎨 Shot {sn}/{len(scenes)} — Rigging facial lip-sync, eye blinks & {role} voice...")
-                # Front-load locked character descriptions so age & clothes stay identical
+                status_cb(f"🎨 Shot {sn}/{len(scenes)} — Generating character frame & GPU animation...")
                 v_prompt = (
                     f"{sc['shot_type']}, {sc['location_time']}. LOCKED CHARACTERS: {char_bible} "
                     f"SCENE ACTION: {sc['visual_prompt']}. Micro-expression: {sc['micro_expression']}. "
@@ -183,20 +159,28 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
                 )
                 seed = 900 + (ep_data["episode_number"] * 20) + idx
                 img, src = generate_verified_image(v_prompt, w, h, seed, keys["hf"], keys["cf_id"], keys["cf_tok"])
-                previews.append((f"Shot {sn} ({src})", img))
+
+                vid_mp4 = None
+                if settings.get("colab_url", "").strip():
+                    status_cb(f"🎥 Shot {sn}/{len(scenes)} — Animating real video on Free Colab T4 GPU...")
+                    raw_mp4 = os.path.join(tmp, f"anim_{sn}.mp4")
+                    vid_mp4 = animate_shot_to_video(
+                        img, f"{sc['visual_prompt']}, {sc['micro_expression']}", keys["hf"], raw_mp4, settings["colab_url"]
+                    )
+                mode_tag = "Colab GPU Video" if vid_mp4 else src
+                previews.append((f"Shot {sn} ({mode_tag})", img))
 
                 wav_p = os.path.join(tmp, f"v_{sn}.wav")
                 synthesize_character_voice(sc["dialogue"], role, sc["pitch_shift"], wav_p)
-                graded_pil = _grade_pil(img, settings["lut"], settings["grain"])
-                clip, aud = build_rigged_character_shot(
-                    graded_pil, sc["dialogue"], role, wav_p, sc["camera_move"], sc["hold_seconds"], settings["captions"], settings["foley"], seed=sn
-                )
+                clip, aud, raw_v = build_shot_clip(img, vid_mp4, sc["dialogue"], role, wav_p, settings, sc["camera_move"], sc["hold_seconds"])
                 clips.append(clip)
                 auds.append(aud)
+                if raw_v:
+                    extra_vids.append(raw_v)
                 timings.append((cursor, cursor + clip.duration, sc["score_intensity"]))
                 cursor += clip.duration
 
-            status_cb("🎼 Mastering Multi-Character Voices, Foley & Piano Score...")
+            status_cb("🎼 Mastering Multi-Character Voices, Foley & Score...")
             master = concatenate_videoclips(clips, method="compose")
             if (settings["mood"] != "None" and settings["vol"] > 0) or settings["foley"] != "None":
                 bed_p = os.path.join(tmp, "bed.wav")
@@ -215,6 +199,7 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
                 master.close()
             for c in clips:
                 c.close()
+            for v in extra_vids:
+                v.close()
             for a in auds:
                 a.close()
-
