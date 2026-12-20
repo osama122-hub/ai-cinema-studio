@@ -39,6 +39,7 @@ def research_and_build_short_film(client, short_idea, style_desc, num_shots, pro
 You are an Academy Award-winning Screenwriter and Story Researcher.
 Take this brief prompt and build a rich, complete, deeply emotional short film story—never a rushed summary:
 BRIEF PROMPT: "{short_idea}"
+GENRE & TONE DIRECTION: {genre_desc}
 
 Expand it into a full 4-Act narrative with real emotional depth:
 - ACT 1 (Hook & Ordinary World — 25% of shots): Open with a 3-second sensory hook. Establish the main character's quiet daily routine, physical environment, and hidden emotional wound.
