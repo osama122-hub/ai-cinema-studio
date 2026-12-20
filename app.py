@@ -10,15 +10,14 @@ from phase5_render import render_episode_video
 
 st.set_page_config(page_title="AI Cinema & Animation Studio", page_icon="🎬", layout="wide")
 st.title("🎬 AI Cinema, Comedy & Animation Studio")
-st.caption("One-Prompt Story Research • 3-Pass Script & Humor/Emotion Audit • Real Character Animation & Multi-Voice Acting")
+st.caption("One-Prompt Story Research • 3-Pass Script Audit • Real GPU Character Animation & Multi-Voice Acting")
 
 with st.sidebar:
     st.header("🎭 Genre & Animation Style")
     genre_label = st.selectbox("Story Genre / Format", list(GENRE_MODES.keys()))
     style_label = st.selectbox("Visual / Animation Style", list(VISUAL_STYLES.keys()))
-    real_video = st.checkbox("Animate Characters into Moving Video Clips (Wan2.1 GPU)", value=True)
-    colab_url = st.text_input("Free Colab GPU Video URL (loca.lt)", placeholder="https://loca.lt")
-    num_shots = st.slider("Film Length (Shots)", 4, 12, 8)
+    colab_url = st.text_input("Free Colab T4 GPU Video URL (loca.lt)", placeholder="https://loca.lt")
+    num_shots = st.slider("Film Length (Shots)", 4, 12, 6)
     aspect_ratio = st.selectbox("Screen Format", ["9:16 TikTok / Reels / Shorts (720x1280)", "16:9 YouTube Cinema (1280x720)"])
 
     st.divider()
@@ -28,7 +27,7 @@ with st.sidebar:
     music_mood = st.selectbox("Score Mood", ["Hopeful Cinematic", "Melancholic Piano", "Suspense and Tension", "None"])
     foley_type = st.selectbox("Foley Ambience", ["City Wind", "Rain", "Fireplace", "None"])
     music_volume = st.slider("Score Volume", 0.0, 0.25, 0.06, 0.01)
-    caption_style = st.selectbox("Captions", ["TikTok Bold Safe-Zone", "Cinematic Letterbox", "None"])
+    caption_style = st.selectbox("Captions", ["Clean Cinema Transparent", "Cinematic Letterbox", "None"])
     gen_plates = st.checkbox("Lock Character Reference Sheet", value=True)
 
     st.divider()
@@ -36,7 +35,7 @@ with st.sidebar:
         gemini_key = st.text_input("Google Gemini API Key", value=GEMINI_API_KEY, type="password")
         cf_account = st.text_input("Cloudflare Account ID", value=CF_ACCOUNT_ID, type="password")
         cf_token = st.text_input("Cloudflare API Token", value=CF_API_TOKEN, type="password")
-        hf_token = st.text_input("Hugging Face Token (Video & Backup)", value=HF_TOKEN, type="password")
+        hf_token = st.text_input("Hugging Face Token (Backup)", value=HF_TOKEN, type="password")
 
 story_prompt = st.text_area(
     "✍️ Enter a brief idea (Comedy skit, Foodpanda-style 2D animated story, cartoon, or short movie):",
@@ -56,7 +55,7 @@ if st.button("🎬 Create Complete Animated Film / Story", type="primary", use_c
         "grain": film_grain,
         "captions": caption_style,
         "gen_plates": gen_plates,
-        "real_video": real_video,
+        "colab_url": colab_url,
         "mood": music_mood,
         "foley": foley_type,
         "vol": music_volume,
