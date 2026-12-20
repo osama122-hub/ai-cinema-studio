@@ -103,3 +103,26 @@ def generate_verified_image(prompt_text, width, height, seed, hf_key="", cf_acco
         errors.append(f"AI Horde: {exc}")
 
     raise RuntimeError("Visual API failed: " + " | ".join(errors))
+
+def animate_shot_to_video(pil_img, motion_prompt, hf_key, out_mp4_path, colab_url=""):
+    """Sends a character frame to your Free Colab T4 GPU (SVD-XT) to render a real moving video clip."""
+    if colab_url and colab_url.strip():
+        try:
+            buf = BytesIO()
+            pil_img.save(buf, format="PNG")
+            endpoint = colab_url.strip().rstrip("/") + "/animate"
+            resp = requests.post(
+                endpoint,
+                files={"image": ("frame.png", buf.getvalue(), "image/png")},
+                data={"prompt": motion_prompt},
+                headers={"Bypass-Tunnel-Reminder": "true"},
+                timeout=180,
+            )
+            if resp.status_code == 200 and len(resp.content) > 10000:
+                with open(out_mp4_path, "wb") as f:
+                    f.write(resp.content)
+                return out_mp4_path
+        except Exception:
+            pass
+    return None
+
