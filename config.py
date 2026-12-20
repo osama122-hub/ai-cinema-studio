@@ -214,3 +214,16 @@ VIDEO_PRESET = "medium"
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 os.makedirs(TEMP_DIR, exist_ok=True)
+
+GENRE_MODES = {
+    "Emotional Short Film / Drama": "Deeply moving human drama, subtext-rich dialogue, emotional pauses, cinematic lighting, heartfelt resolution.",
+    "Funny Comedy Skit / Viral Humor": "Fast-paced comedy skit, witty jokes, exaggerated funny facial expressions, awkward pauses, comedic timing, hilarious twist ending.",
+    "2D Animated Story / Brand Ad (Foodpanda Style)": "Upbeat, colorful 2D vector storytelling, relatable everyday characters, energetic friendly dialogue, clear visual humor, memorable hook.",
+    "Action & Suspense Movie": "High-stakes thriller, tense confrontation, sharp fast dialogue, dramatic shadows, urgent pacing, cliffhanger climax.",
+    "Kids & Family Cartoon Adventure": "Wholesome, imaginative animated adventure, warm humor, expressive cartoon reactions, uplifting moral."
+}
+    "2D Flat Vector Animation (Foodpanda Style)": (
+        "modern 2D flat vector character animation, bold clean outlines, vibrant coral and warm colors, "
+        "expressive cartoon faces, smooth commercial illustration style, Behance award-winning 2D art"
+    ),
+
