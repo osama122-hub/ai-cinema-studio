@@ -10,6 +10,7 @@ GEMINI_API_KEY = _secret("GEMINI_API_KEY")
 HF_TOKEN = _secret("HF_TOKEN")
 CF_ACCOUNT_ID = _secret("CF_ACCOUNT_ID")
 CF_API_TOKEN = _secret("CF_API_TOKEN")
+PIXABAY_API_KEY = _secret("PIXABAY_API_KEY")
 
 GEMINI_MODELS = [
     "gemini-3.5-flash",
