@@ -88,3 +88,26 @@ def generate_verified_image(prompt_text, width, height, seed, hf_key="", cf_acco
     # Emergency local fallback so a movie never crashes mid-render
     raise RuntimeError("Visual API failed: " + " | ".join(errors))
 
+def animate_shot_to_video(pil_img, motion_prompt, hf_key, out_mp4_path):
+    """Converts a consistent character still into a real moving AI video clip via Hugging Face Inference."""
+    if not hf_key or not hf_key.strip():
+        return None
+    try:
+        from huggingface_hub import InferenceClient
+        buf = BytesIO()
+        pil_img.save(buf, format="PNG")
+        client = InferenceClient(provider="auto", api_key=hf_key.strip())
+        video_bytes = client.image_to_video(
+            image=buf.getvalue(),
+            prompt=f"{motion_prompt}, natural character movement, expressive facial animation, smooth motion, high quality",
+            model="Wan-AI/Wan2.1-I2V-14B-480P",
+        )
+        if video_bytes and len(video_bytes) > 10000:
+            with open(out_mp4_path, "wb") as f:
+                f.write(video_bytes)
+            return out_mp4_path
+    except Exception:
+        pass
+    return None
+
+
