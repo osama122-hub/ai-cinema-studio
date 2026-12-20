@@ -44,10 +44,8 @@ def huggingface_image(prompt, width, height, token):
     return img.convert("RGB")
 
 def aihorde_free_image(prompt, width, height):
-    """100% Free, unlimited volunteer GPU cluster backup (zero billing or account needed)."""
     base = "https://aihorde.net"
     headers = {"apikey": "0000000000", "Client-Agent": "AICinemaStudio:1.0:local"}
-    # AI Horde free tier works best at 512x768 (portrait) or 768x512 (landscape)
     hw = 512 if width < height else 768
     hh = 768 if width < height else 512
     payload = {
@@ -70,10 +68,7 @@ def aihorde_free_image(prompt, width, height):
             gens = res.get("generations", [])
             if gens and gens[0].get("img"):
                 img_url = gens[0]["img"]
-                if img_url.startswith("http"):
-                    raw = requests.get(img_url, timeout=30).content
-                else:
-                    raw = base64.b64decode(img_url)
+                raw = requests.get(img_url, timeout=30).content if img_url.startswith("http") else base64.b64decode(img_url)
                 return Image.open(BytesIO(raw)).convert("RGB")
             break
     raise TimeoutError("AI Horde queue timed out.")
@@ -103,26 +98,3 @@ def generate_verified_image(prompt_text, width, height, seed, hf_key="", cf_acco
         errors.append(f"AI Horde: {exc}")
 
     raise RuntimeError("Visual API failed: " + " | ".join(errors))
-
-def animate_shot_to_video(pil_img, motion_prompt, hf_key, out_mp4_path, colab_url=""):
-    """Sends a character frame to your Free Colab T4 GPU (SVD-XT) to render a real moving video clip."""
-    if colab_url and colab_url.strip():
-        try:
-            buf = BytesIO()
-            pil_img.save(buf, format="PNG")
-            endpoint = colab_url.strip().rstrip("/") + "/animate"
-            resp = requests.post(
-                endpoint,
-                files={"image": ("frame.png", buf.getvalue(), "image/png")},
-                data={"prompt": motion_prompt},
-                headers={"Bypass-Tunnel-Reminder": "true"},
-                timeout=180,
-            )
-            if resp.status_code == 200 and len(resp.content) > 10000:
-                with open(out_mp4_path, "wb") as f:
-                    f.write(resp.content)
-                return out_mp4_path
-        except Exception:
-            pass
-    return None
-
