@@ -1,12 +1,14 @@
 import os
 import tempfile
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+from scipy.io import wavfile
 from moviepy.editor import (
-    ImageClip, VideoFileClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips
+    ImageClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips
 )
 from config import COLOR_LUTS
-from phase2_3_visuals import generate_verified_image, animate_shot_to_video
+from phase2_3_visuals import generate_verified_image
 from phase4_audio import synthesize_character_voice, generate_foley_and_score
 
 def _load_font(size):
@@ -17,15 +19,23 @@ def _load_font(size):
             pass
     return ImageFont.load_default()
 
-def _grade_frame_arr(frame_arr, lut_name, grain_amt):
+def _grade_pil(pil_img, lut_name, grain_amt):
     rm, gm, bm, contrast = COLOR_LUTS.get(lut_name, (1.0, 1.0, 1.0, 1.0))
-    arr = frame_arr.astype(np.float32).copy()
+    arr = np.asarray(pil_img.convert("RGB"), dtype=np.float32).copy()
     arr[:, :, 0] *= rm
     arr[:, :, 1] *= gm
     arr[:, :, 2] *= bm
     if grain_amt > 0:
         arr += np.random.default_rng(123).normal(0, grain_amt, (arr.shape[0], arr.shape[1], 1))
     return ImageEnhance.Contrast(Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))).enhance(contrast)
+
+def _extract_audio_envelope(wav_path, fps=24):
+    sr, data = wavfile.read(wav_path)
+    mono = data.mean(axis=1) if data.ndim > 1 else data.astype(np.float32)
+    mono = np.abs(mono) / (np.max(np.abs(mono)) + 1e-6)
+    step = max(1, int(sr / fps))
+    env = [float(np.mean(mono[i:i + step])) for i in range(0, len(mono), step)]
+    return env
 
 def _draw_karaoke_captions(pil_img, text, active_word_idx, cap_style):
     if cap_style == "None" or not text.strip():
@@ -77,51 +87,66 @@ def _draw_karaoke_captions(pil_img, text, active_word_idx, cap_style):
         y += lh
     return np.asarray(img)
 
-def build_animated_shot(pil_img, video_mp4, text, wav_path, settings, move="zoom_in", hold=0.6):
+def build_self_animated_shot(graded_pil, text, wav_path, move="zoom_in", hold=0.6, cap_style="TikTok Bold Safe-Zone", seed=10):
+    """Self-contained 2.5D Parallax + Voice-Synced Character Acting Engine (Zero external video APIs)."""
     aud = AudioFileClip(wav_path)
     speech_dur = max(1.0, aud.duration)
     dur = max(4.0, speech_dur + float(hold))
-    w, h = settings["size"]
+    base_arr = np.asarray(graded_pil)
+    fh, fw = base_arr.shape[:2]
     words = text.split()
+    voice_env = _extract_audio_envelope(wav_path, fps=24)
 
-    if video_mp4 and os.path.exists(video_mp4):
-        raw_vid = VideoFileClip(video_mp4).resize((w, h))
-        if raw_vid.duration < dur:
-            raw_vid = raw_vid.fx(lambda c: c.loop(duration=dur))
-        else:
-            raw_vid = raw_vid.subclip(0, dur)
+    # Create soft center-subject mask for 2.5D Parallax separation (Character vs Background)
+    yy, xx = np.mgrid[0:fh, 0:fw]
+    subject_mask = np.exp(-(((xx - fw * 0.5) / (fw * 0.36)) ** 2 + ((yy - fh * 0.48) / (fh * 0.38)) ** 2))
+    subject_mask = subject_mask[:, :, None].astype(np.float32)
 
-        def style_video_frame(get_frame, t):
-            graded = _grade_frame_arr(get_frame(t), settings["lut"], settings["grain"])
-            active_idx = int((t / speech_dur) * len(words)) if words else -1
-            return _draw_karaoke_captions(graded, text, active_idx, settings["captions"])
+    # Subtle living atmospheric particles
+    rng = np.random.default_rng(seed)
+    px = rng.integers(0, fw, size=30)
+    py = rng.integers(0, fh, size=30)
+    vx = rng.uniform(-10, 10, size=30)
+    vy = rng.uniform(15, 45, size=30)
 
-        clip = raw_vid.fl(style_video_frame).set_audio(aud)
-        return clip, aud, raw_vid
-
-    # Smooth Ken Burns fallback when video GPU is unavailable
-    base_arr = np.asarray(_grade_frame_arr(np.asarray(pil_img), settings["lut"], settings["grain"]))
-    def fallback_frame(t):
+    def make_frame(t):
         p = min(1.0, max(0.0, t / dur))
-        if move == "zoom_in":
-            s = 1.0 + 0.14 * p
-            cw, ch = int(w / s), int(h / s)
-            x1, y1 = (w - cw) // 2, (h - ch) // 2
-        elif move == "zoom_out":
-            s = 1.14 - 0.14 * p
-            cw, ch = int(w / s), int(h / s)
-            x1, y1 = (w - cw) // 2, (h - ch) // 2
-        else:
-            cw, ch = int(w * 0.86), int(h * 0.86)
-            y1 = (h - ch) // 2
-            x1 = int((w - cw) * (1.0 - p if move == "pan_left" else p))
-        crop = base_arr[y1:y1 + ch, x1:x1 + cw]
-        frame_pil = Image.fromarray(crop).resize((w, h), Image.Resampling.BILINEAR)
-        active_idx = int((t / speech_dur) * len(words)) if words else -1
-        return _draw_karaoke_captions(frame_pil, text, active_idx, settings["captions"])
+        frame_idx = min(len(voice_env) - 1, int(t * 24))
+        speak_energy = voice_env[frame_idx] if voice_env else 0.0
 
-    clip = ImageClip(base_arr).set_duration(dur).fl(lambda gf, t: fallback_frame(t)).set_audio(aud)
-    return clip, aud, None
+        # 1. Background layer motion (slower parallax)
+        bg_scale = 1.0 + 0.08 * p if move in ("zoom_in", "pan_left") else 1.08 - 0.08 * p
+        bg_w, bg_h = int(fw / bg_scale), int(fh / bg_scale)
+        bx1 = int((fw - bg_w) * (0.5 + (0.25 * (p - 0.5) if "pan" in move else 0.0)))
+        by1 = (fh - bg_h) // 2
+        bx1 = max(0, min(fw - bg_w, bx1))
+        bg_layer = cv2.resize(base_arr[by1:by1 + bg_h, bx1:bx1 + bg_w], (fw, fh), interpolation=cv2.INTER_LINEAR)
+
+        # 2. Foreground Character layer motion (faster parallax + voice-synced acting nod & breathing)
+        breath = np.sin(2 * np.pi * 0.45 * t) * 3.0
+        acting_nod = speak_energy * 9.0 * np.sin(2 * np.pi * 6.5 * t)
+        fg_scale = 1.02 + 0.16 * p + (speak_energy * 0.025)
+        fg_w, fg_h = int(fw / fg_scale), int(fh / fg_scale)
+        fx1 = max(0, min(fw - fg_w, (fw - fg_w) // 2))
+        fy1 = max(0, min(fh - fg_h, int((fh - fg_h) // 2 + breath + acting_nod)))
+        fg_layer = cv2.resize(base_arr[fy1:fy1 + fg_h, fx1:fx1 + fg_w], (fw, fh), interpolation=cv2.INTER_LINEAR)
+
+        # Composite foreground character over parallax background
+        comp = (fg_layer * subject_mask + bg_layer * (1.0 - subject_mask)).astype(np.uint8)
+        frame_pil = Image.fromarray(comp)
+
+        # Living particles
+        p_draw = ImageDraw.Draw(frame_pil, "RGBA")
+        for i in range(30):
+            cx = int((px[i] + vx[i] * t) % fw)
+            cy = int((py[i] + vy[i] * t) % fh)
+            p_draw.ellipse([(cx, cy), (cx + 3, cy + 3)], fill=(255, 248, 220, 60))
+
+        active_idx = int((t / speech_dur) * len(words)) if words else -1
+        return _draw_karaoke_captions(frame_pil, text, active_idx, cap_style)
+
+    clip = ImageClip(base_arr).set_duration(dur).fl(lambda gf, t: make_frame(t)).set_audio(aud)
+    return clip, aud
 
 def render_episode_video(bp, ep_data, settings, keys, status_cb):
     w, h = settings["size"]
@@ -129,12 +154,12 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
     char_bible = " ".join(f"{k}: {v}." for k, v in bp.get("characters", {}).items())
 
     with tempfile.TemporaryDirectory() as tmp:
-        clips, auds, extra_vids, timings, previews = [], [], [], [], []
+        clips, auds, timings, previews = [], [], [], []
         master = None
         cursor = 0.0
         try:
             if settings["gen_plates"]:
-                status_cb("🌍 Locking Master Character Sheet & Environment Plate...")
+                status_cb("🌍 Locking Master Character Sheet...")
                 lead = next(iter(bp["characters"]))
                 c_img, c_src = generate_verified_image(
                     f"Character reference sheet portrait. {bp['characters'][lead]}. {style_desc}",
@@ -146,7 +171,7 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
             for idx, sc in enumerate(scenes):
                 sn = sc["scene_number"]
                 role = sc["speaker_role"]
-                status_cb(f"🎨 Shot {sn}/{len(scenes)} — Generating character scene & animating motion...")
+                status_cb(f"🎨 Shot {sn}/{len(scenes)} — Animating 2.5D character motion & {role} voice...")
                 v_prompt = (
                     f"{sc['shot_type']}, {sc['location_time']}. {sc['visual_prompt']}. "
                     f"Micro-expression: {sc['micro_expression']}. Living background: {sc['living_background']}. "
@@ -154,25 +179,20 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
                 )
                 seed = 900 + (ep_data["episode_number"] * 20) + idx
                 img, src = generate_verified_image(v_prompt, w, h, seed, keys["hf"], keys["cf_id"], keys["cf_tok"])
-
-                vid_mp4 = None
-                if settings.get("real_video"):
-                    raw_mp4 = os.path.join(tmp, f"anim_{sn}.mp4")
-                    vid_mp4 = animate_shot_to_video(img, f"{sc['visual_prompt']}, {sc['micro_expression']}", keys["hf"], raw_mp4)
-                mode_tag = "Animated Video" if vid_mp4 else src
-                previews.append((f"Shot {sn} ({mode_tag})", img))
+                previews.append((f"Shot {sn} ({src})", img))
 
                 wav_p = os.path.join(tmp, f"v_{sn}.wav")
                 synthesize_character_voice(sc["dialogue"], role, sc["pitch_shift"], wav_p)
-                clip, aud, raw_v = build_animated_shot(img, vid_mp4, sc["dialogue"], wav_p, settings, sc["camera_move"], sc["hold_seconds"])
+                graded_pil = _grade_pil(img, settings["lut"], settings["grain"])
+                clip, aud = build_self_animated_shot(
+                    graded_pil, sc["dialogue"], wav_p, sc["camera_move"], sc["hold_seconds"], settings["captions"], seed=sn
+                )
                 clips.append(clip)
                 auds.append(aud)
-                if raw_v:
-                    extra_vids.append(raw_v)
                 timings.append((cursor, cursor + clip.duration, sc["score_intensity"]))
                 cursor += clip.duration
 
-            status_cb("🎼 Mixing Multi-Character Voices, Foley & Score...")
+            status_cb("🎼 Mastering Multi-Character Voices, Foley & Piano Score...")
             master = concatenate_videoclips(clips, method="compose")
             if (settings["mood"] != "None" and settings["vol"] > 0) or settings["foley"] != "None":
                 bed_p = os.path.join(tmp, "bed.wav")
@@ -191,7 +211,5 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
                 master.close()
             for c in clips:
                 c.close()
-            for v in extra_vids:
-                v.close()
             for a in auds:
                 a.close()
