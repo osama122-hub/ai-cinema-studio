@@ -9,7 +9,6 @@ from config import COLOR_LUTS
 from phase2_3_visuals import generate_verified_image
 from phase4_audio import synthesize_character_voice, generate_foley_and_score
 
-
 def _load_font(size):
     for p in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf"):
         try:
@@ -18,8 +17,7 @@ def _load_font(size):
             pass
     return ImageFont.load_default()
 
-
-def render_frame(pil_img, text, lut_name, grain_amt, cap_style):
+def _grade_base(pil_img, lut_name, grain_amt):
     rm, gm, bm, contrast = COLOR_LUTS.get(lut_name, (1.0, 1.0, 1.0, 1.0))
     arr = np.asarray(pil_img.convert("RGB"), dtype=np.float32).copy()
     arr[:, :, 0] *= rm
@@ -27,76 +25,103 @@ def render_frame(pil_img, text, lut_name, grain_amt, cap_style):
     arr[:, :, 2] *= bm
     if grain_amt > 0:
         arr += np.random.default_rng(123).normal(0, grain_amt, (arr.shape[0], arr.shape[1], 1))
-    graded = ImageEnhance.Contrast(Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))).enhance(contrast)
+    return ImageEnhance.Contrast(Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))).enhance(contrast)
 
+def _draw_karaoke_captions(pil_img, text, active_word_idx, cap_style):
     if cap_style == "None" or not text.strip():
-        return np.asarray(graded)
+        return np.asarray(pil_img)
 
-    draw = ImageDraw.Draw(graded, "RGBA")
-    w, h = graded.size
+    img = pil_img.copy()
+    draw = ImageDraw.Draw(img, "RGBA")
+    w, h = img.size
+
     if cap_style == "Cinematic Letterbox":
         bar = int(h * 0.08)
         draw.rectangle([(0, 0), (w, bar)], fill=(0, 0, 0, 255))
         draw.rectangle([(0, h - bar), (w, h)], fill=(0, 0, 0, 255))
 
-    font = _load_font(max(20, int(w * 0.036)))
+    font = _load_font(max(22, int(w * 0.038)))
     max_w = w - int(w * 0.14)
-    words, lines, cur = text.split(), [], ""
-    for word in words:
-        test = f"{cur} {word}".strip()
-        if draw.textbbox((0, 0), test, font=font)[2] <= max_w:
-            cur = test
+    words = text.split()
+    lines, cur = [], []
+    for idx, word in enumerate(words):
+        test_str = " ".join([x[1] for x in cur] + [word])
+        if draw.textbbox((0, 0), test_str, font=font)[2] <= max_w:
+            cur.append((idx, word))
         else:
             if cur:
                 lines.append(cur)
-            cur = word
+            cur = [(idx, word)]
     if cur:
         lines.append(cur)
     lines = lines[:3]
 
-    lh = int(font.size * 1.35)
+    lh = int(font.size * 1.38)
     bh = lh * len(lines) + 28
     bb = h - int(h * 0.11)
     bt = max(int(h * 0.58), bb - bh)
     bl = int(w * 0.06)
-    draw.rounded_rectangle([(bl, bt), (w - bl, bb)], radius=16, fill=(5, 8, 15, 205))
+    draw.rounded_rectangle([(bl, bt), (w - bl, bb)], radius=16, fill=(5, 8, 15, 200))
 
     y = bt + 14
-    for line in lines:
-        tw = draw.textbbox((0, 0), line, font=font)[2]
+    space_w = draw.textbbox((0, 0), " ", font=font)[2]
+    for line_items in lines:
+        full_line = " ".join(x[1] for x in line_items)
+        tw = draw.textbbox((0, 0), full_line, font=font)[2]
         x = (w - tw) // 2
-        draw.text((x + 2, y + 2), line, font=font, fill=(0, 0, 0, 255))
-        draw.text((x, y), line, font=font, fill=(255, 250, 235, 255))
+        for w_idx, w_str in line_items:
+            color = (255, 215, 64, 255) if w_idx == active_word_idx else (255, 250, 240, 255)
+            draw.text((x + 2, y + 2), w_str, font=font, fill=(0, 0, 0, 255))
+            draw.text((x, y), w_str, font=font, fill=color)
+            x += draw.textbbox((0, 0), w_str, font=font)[2] + space_w
         y += lh
-    return np.asarray(graded)
+    return np.asarray(img)
 
-
-def build_shot(img_arr, wav_path, move="zoom_in", hold=0.6):
+def build_living_shot(graded_pil, text, wav_path, move="zoom_in", hold=0.6, cap_style="TikTok Bold Safe-Zone", seed=10):
     aud = AudioFileClip(wav_path)
-    dur = max(3.5, aud.duration + float(hold))
-    base = ImageClip(img_arr).set_duration(dur)
+    speech_dur = max(1.0, aud.duration)
+    dur = max(4.0, speech_dur + float(hold))
+    base_arr = np.asarray(graded_pil)
+    fh, fw = base_arr.shape[:2]
+    words = text.split()
 
-    def transform(get_frame, t):
-        frame = get_frame(t)
-        fh, fw = frame.shape[:2]
+    # Pre-seed subtle drifting atmospheric particles (dust motes / rain glints)
+    rng = np.random.default_rng(seed)
+    px = rng.integers(0, fw, size=35)
+    py = rng.integers(0, fh, size=35)
+    vx = rng.uniform(-12, 12, size=35)
+    vy = rng.uniform(18, 55, size=35)
+
+    def make_frame(t):
         p = min(1.0, max(0.0, t / dur))
         if move == "zoom_in":
-            s = 1.0 + 0.10 * p
+            s = 1.0 + 0.14 * p
             cw, ch = int(fw / s), int(fh / s)
             x1, y1 = (fw - cw) // 2, (fh - ch) // 2
         elif move == "zoom_out":
-            s = 1.10 - 0.10 * p
+            s = 1.14 - 0.14 * p
             cw, ch = int(fw / s), int(fh / s)
             x1, y1 = (fw - cw) // 2, (fh - ch) // 2
         else:
-            cw, ch = int(fw * 0.90), int(fh * 0.90)
+            cw, ch = int(fw * 0.86), int(fh * 0.86)
             y1 = (fh - ch) // 2
             x1 = int((fw - cw) * (1.0 - p if move == "pan_left" else p))
-        crop = frame[y1:y1 + ch, x1:x1 + cw]
-        return np.asarray(Image.fromarray(crop).resize((fw, fh), Image.Resampling.BILINEAR))
 
-    return base.fl(transform).set_audio(aud), aud
+        crop = base_arr[y1:y1 + ch, x1:x1 + cw]
+        frame_pil = Image.fromarray(crop).resize((fw, fh), Image.Resampling.BILINEAR)
 
+        # Draw subtle living atmospheric motion
+        p_draw = ImageDraw.Draw(frame_pil, "RGBA")
+        for i in range(35):
+            cx = int((px[i] + vx[i] * t) % fw)
+            cy = int((py[i] + vy[i] * t) % fh)
+            p_draw.ellipse([(cx, cy), (cx + 3, cy + 3)], fill=(255, 248, 220, 65))
+
+        active_idx = int((t / speech_dur) * len(words)) if words else -1
+        return _draw_karaoke_captions(frame_pil, text, active_idx, cap_style)
+
+    clip = ImageClip(base_arr).set_duration(dur).fl(lambda gf, t: make_frame(t)).set_audio(aud)
+    return clip.crossfadein(0.3), aud
 
 def render_episode_video(bp, ep_data, settings, keys, status_cb):
     w, h = settings["size"]
@@ -109,10 +134,10 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
         cursor = 0.0
         try:
             if settings["gen_plates"]:
-                status_cb("🌍 Generating Character & Location Plates...")
+                status_cb("🌍 Locking Master Character Sheet & Environment Plate...")
                 lead = next(iter(bp["characters"]))
                 c_img, c_src = generate_verified_image(
-                    f"Character reference sheet. {bp['characters'][lead]}. {style_desc}",
+                    f"Character reference sheet portrait. {bp['characters'][lead]}. {style_desc}",
                     720, 720, 501, keys["hf"], keys["cf_id"], keys["cf_tok"]
                 )
                 e_img, e_src = generate_verified_image(
@@ -126,7 +151,7 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
             for idx, sc in enumerate(scenes):
                 sn = sc["scene_number"]
                 role = sc["speaker_role"]
-                status_cb(f"🎨 Shot {sn}/{len(scenes)} — {role} {sc['vocal_cue']}...")
+                status_cb(f"🎨 Shot {sn}/{len(scenes)} ({sc.get('act_label', '')}) — {role} {sc['vocal_cue']}...")
                 v_prompt = (
                     f"{sc['shot_type']}, {sc['location_time']}. {sc['visual_prompt']}. "
                     f"Micro-expression: {sc['micro_expression']}. Living background: {sc['living_background']}. "
@@ -138,15 +163,17 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
 
                 wav_p = os.path.join(tmp, f"v_{sn}.wav")
                 synthesize_character_voice(sc["dialogue"], role, sc["pitch_shift"], wav_p)
-                frame = render_frame(img, sc["dialogue"], settings["lut"], settings["grain"], settings["captions"])
-                clip, aud = build_shot(frame, wav_p, sc["camera_move"], sc["hold_seconds"])
+                graded_pil = _grade_base(img, settings["lut"], settings["grain"])
+                clip, aud = build_living_shot(
+                    graded_pil, sc["dialogue"], wav_p, sc["camera_move"], sc["hold_seconds"], settings["captions"], seed=sn
+                )
                 clips.append(clip)
                 auds.append(aud)
                 timings.append((cursor, cursor + clip.duration, sc["score_intensity"]))
-                cursor += clip.duration
+                cursor += max(0.1, clip.duration - 0.25)
 
-            status_cb("🎼 Mixing Audio, Foley & Score...")
-            master = concatenate_videoclips(clips, method="compose")
+            status_cb("🎼 Mixing Multi-Character Voices, Foley & Piano Score...")
+            master = concatenate_videoclips(clips, method="compose", padding=-0.25)
             if (settings["mood"] != "None" and settings["vol"] > 0) or settings["foley"] != "None":
                 bed_p = os.path.join(tmp, "bed.wav")
                 generate_foley_and_score(master.duration, settings["mood"], settings["foley"], timings, settings["vol"], bed_p)
@@ -154,7 +181,7 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
                 auds.append(bed_a)
                 master = master.set_audio(CompositeAudioClip([master.audio, bed_a]).set_duration(master.duration))
 
-            status_cb("🎞️ Exporting Final HD MP4...")
+            status_cb("🎞️ Exporting Final HD Cinema Master...")
             out_mp4 = os.path.join(tmp, "ep.mp4")
             master.write_videofile(out_mp4, fps=24, codec="libx264", audio_codec="aac", logger=None)
             with open(out_mp4, "rb") as f:
