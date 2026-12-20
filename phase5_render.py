@@ -8,6 +8,7 @@ from moviepy.editor import (
     ImageClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips
 )
 from config import COLOR_LUTS
+from character_rig import CharacterRigAnimator
 from phase2_3_visuals import generate_verified_image
 from phase4_audio import synthesize_character_voice, generate_foley_and_score
 
@@ -34,8 +35,7 @@ def _extract_audio_envelope(wav_path, fps=24):
     mono = data.mean(axis=1) if data.ndim > 1 else data.astype(np.float32)
     mono = np.abs(mono) / (np.max(np.abs(mono)) + 1e-6)
     step = max(1, int(sr / fps))
-    env = [float(np.mean(mono[i:i + step])) for i in range(0, len(mono), step)]
-    return env
+    return [float(np.mean(mono[i:i + step])) for i in range(0, len(mono), step)]
 
 def _draw_karaoke_captions(pil_img, text, active_word_idx, cap_style):
     if cap_style == "None" or not text.strip():
@@ -87,8 +87,7 @@ def _draw_karaoke_captions(pil_img, text, active_word_idx, cap_style):
         y += lh
     return np.asarray(img)
 
-def build_self_animated_shot(graded_pil, text, wav_path, move="zoom_in", hold=0.6, cap_style="TikTok Bold Safe-Zone", seed=10):
-    """Self-contained 2.5D Parallax + Voice-Synced Character Acting Engine (Zero external video APIs)."""
+def build_rigged_character_shot(graded_pil, text, role_name, wav_path, move="zoom_in", hold=0.6, cap_style="TikTok Bold Safe-Zone", foley="None", seed=10):
     aud = AudioFileClip(wav_path)
     speech_dur = max(1.0, aud.duration)
     dur = max(4.0, speech_dur + float(hold))
@@ -96,51 +95,55 @@ def build_self_animated_shot(graded_pil, text, wav_path, move="zoom_in", hold=0.
     fh, fw = base_arr.shape[:2]
     words = text.split()
     voice_env = _extract_audio_envelope(wav_path, fps=24)
+    is_narrator = "Narrator" in role_name
 
-    # Create soft center-subject mask for 2.5D Parallax separation (Character vs Background)
+    # Initialize our own Facial Lip-Sync, Eye-Blink & Head-Motion Rig
+    rig = CharacterRigAnimator(base_arr)
+
     yy, xx = np.mgrid[0:fh, 0:fw]
-    subject_mask = np.exp(-(((xx - fw * 0.5) / (fw * 0.36)) ** 2 + ((yy - fh * 0.48) / (fh * 0.38)) ** 2))
+    subject_mask = np.exp(-(((xx - fw * 0.5) / (fw * 0.38)) ** 2 + ((yy - fh * 0.48) / (fh * 0.40)) ** 2))
     subject_mask = subject_mask[:, :, None].astype(np.float32)
 
-    # Subtle living atmospheric particles
     rng = np.random.default_rng(seed)
-    px = rng.integers(0, fw, size=30)
-    py = rng.integers(0, fh, size=30)
-    vx = rng.uniform(-10, 10, size=30)
-    vy = rng.uniform(15, 45, size=30)
+    px = rng.integers(0, fw, size=45)
+    py = rng.integers(0, fh, size=45)
+    vx = rng.uniform(-18, -6, size=45) if foley == "Rain" else rng.uniform(-10, 10, size=45)
+    vy = rng.uniform(180, 320, size=45) if foley == "Rain" else rng.uniform(15, 45, size=45)
 
     def make_frame(t):
         p = min(1.0, max(0.0, t / dur))
         frame_idx = min(len(voice_env) - 1, int(t * 24))
         speak_energy = voice_env[frame_idx] if voice_env else 0.0
 
-        # 1. Background layer motion (slower parallax)
-        bg_scale = 1.0 + 0.08 * p if move in ("zoom_in", "pan_left") else 1.08 - 0.08 * p
+        # Animate lip-sync, eye blinks & head tilt on the character
+        acted_arr = rig.render_animated_character(t, speak_energy, is_narrator=is_narrator)
+
+        # 2.5D Parallax Camera Depth
+        bg_scale = 1.0 + 0.07 * p if move in ("zoom_in", "pan_left") else 1.07 - 0.07 * p
         bg_w, bg_h = int(fw / bg_scale), int(fh / bg_scale)
-        bx1 = int((fw - bg_w) * (0.5 + (0.25 * (p - 0.5) if "pan" in move else 0.0)))
+        bx1 = max(0, min(fw - bg_w, int((fw - bg_w) * (0.5 + (0.22 * (p - 0.5) if "pan" in move else 0.0)))))
         by1 = (fh - bg_h) // 2
-        bx1 = max(0, min(fw - bg_w, bx1))
         bg_layer = cv2.resize(base_arr[by1:by1 + bg_h, bx1:bx1 + bg_w], (fw, fh), interpolation=cv2.INTER_LINEAR)
 
-        # 2. Foreground Character layer motion (faster parallax + voice-synced acting nod & breathing)
-        breath = np.sin(2 * np.pi * 0.45 * t) * 3.0
-        acting_nod = speak_energy * 9.0 * np.sin(2 * np.pi * 6.5 * t)
-        fg_scale = 1.02 + 0.16 * p + (speak_energy * 0.025)
+        breath = np.sin(2 * np.pi * 0.45 * t) * 2.5
+        fg_scale = 1.02 + 0.14 * p + (speak_energy * 0.02)
         fg_w, fg_h = int(fw / fg_scale), int(fh / fg_scale)
         fx1 = max(0, min(fw - fg_w, (fw - fg_w) // 2))
-        fy1 = max(0, min(fh - fg_h, int((fh - fg_h) // 2 + breath + acting_nod)))
-        fg_layer = cv2.resize(base_arr[fy1:fy1 + fg_h, fx1:fx1 + fg_w], (fw, fh), interpolation=cv2.INTER_LINEAR)
+        fy1 = max(0, min(fh - fg_h, int((fh - fg_h) // 2 + breath)))
+        fg_layer = cv2.resize(acted_arr[fy1:fy1 + fg_h, fx1:fx1 + fg_w], (fw, fh), interpolation=cv2.INTER_LINEAR)
 
-        # Composite foreground character over parallax background
         comp = (fg_layer * subject_mask + bg_layer * (1.0 - subject_mask)).astype(np.uint8)
         frame_pil = Image.fromarray(comp)
 
-        # Living particles
+        # Living Rain Streaks or Dust Motes
         p_draw = ImageDraw.Draw(frame_pil, "RGBA")
-        for i in range(30):
+        for i in range(45):
             cx = int((px[i] + vx[i] * t) % fw)
             cy = int((py[i] + vy[i] * t) % fh)
-            p_draw.ellipse([(cx, cy), (cx + 3, cy + 3)], fill=(255, 248, 220, 60))
+            if foley == "Rain":
+                p_draw.line([(cx, cy), (cx - 3, cy + 16)], fill=(210, 230, 255, 85), width=2)
+            else:
+                p_draw.ellipse([(cx, cy), (cx + 3, cy + 3)], fill=(255, 248, 220, 60))
 
         active_idx = int((t / speech_dur) * len(words)) if words else -1
         return _draw_karaoke_captions(frame_pil, text, active_idx, cap_style)
@@ -171,11 +174,12 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
             for idx, sc in enumerate(scenes):
                 sn = sc["scene_number"]
                 role = sc["speaker_role"]
-                status_cb(f"🎨 Shot {sn}/{len(scenes)} — Animating 2.5D character motion & {role} voice...")
+                status_cb(f"🎨 Shot {sn}/{len(scenes)} — Rigging facial lip-sync, eye blinks & {role} voice...")
+                # Front-load locked character descriptions so age & clothes stay identical
                 v_prompt = (
-                    f"{sc['shot_type']}, {sc['location_time']}. {sc['visual_prompt']}. "
-                    f"Micro-expression: {sc['micro_expression']}. Living background: {sc['living_background']}. "
-                    f"Characters: {char_bible}. Style: {style_desc}"
+                    f"{sc['shot_type']}, {sc['location_time']}. LOCKED CHARACTERS: {char_bible} "
+                    f"SCENE ACTION: {sc['visual_prompt']}. Micro-expression: {sc['micro_expression']}. "
+                    f"Living background: {sc['living_background']}. Art style: {style_desc}"
                 )
                 seed = 900 + (ep_data["episode_number"] * 20) + idx
                 img, src = generate_verified_image(v_prompt, w, h, seed, keys["hf"], keys["cf_id"], keys["cf_tok"])
@@ -184,8 +188,8 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
                 wav_p = os.path.join(tmp, f"v_{sn}.wav")
                 synthesize_character_voice(sc["dialogue"], role, sc["pitch_shift"], wav_p)
                 graded_pil = _grade_pil(img, settings["lut"], settings["grain"])
-                clip, aud = build_self_animated_shot(
-                    graded_pil, sc["dialogue"], wav_p, sc["camera_move"], sc["hold_seconds"], settings["captions"], seed=sn
+                clip, aud = build_rigged_character_shot(
+                    graded_pil, sc["dialogue"], role, wav_p, sc["camera_move"], sc["hold_seconds"], settings["captions"], settings["foley"], seed=sn
                 )
                 clips.append(clip)
                 auds.append(aud)
@@ -208,8 +212,3 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
                 return f.read(), float(master.duration), previews
         finally:
             if master:
-                master.close()
-            for c in clips:
-                c.close()
-            for a in auds:
-                a.close()
