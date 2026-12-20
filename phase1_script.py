@@ -31,7 +31,7 @@ def _call_gemini(client, prompt, is_json=False, temp=0.8):
                 time.sleep(2)
     raise RuntimeError(f"Gemini Engine busy: {last_err}")
 
-def research_and_build_short_film(client, short_idea, style_desc, num_shots, progress_cb=None):
+def research_and_build_short_film(client, short_idea, style_desc, genre_desc, num_shots, progress_cb=None):
     # PASS 1: Deep Story Research & 4-Act Narrative Expansion
     if progress_cb:
         progress_cb("🔍 **Pass 1/3 — Deep Story Research:** Expanding brief prompt into a complete 4-Act emotional movie...")
