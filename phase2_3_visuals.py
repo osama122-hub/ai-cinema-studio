@@ -46,8 +46,8 @@ def huggingface_image(prompt, width, height, token):
 def aihorde_free_image(prompt, width, height):
     base = "https://aihorde.net"
     headers = {"apikey": "0000000000", "Client-Agent": "AICinemaStudio:1.0:local"}
-    hw = 512 if width < height else 768
-    hh = 768 if width < height else 512
+    hw = 512 if width <= height else 576
+    hh = 576 if width < height else 512
     payload = {
         "prompt": prompt[:900],
         "params": {"width": hw, "height": hh, "steps": 20, "n": 1},
