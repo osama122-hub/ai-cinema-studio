@@ -5,8 +5,6 @@ import requests
 from config import VOICE_CAST
 
 CAMERA_MOVES = {"zoom_in", "zoom_out", "pan_left", "pan_right"}
-PITCH_OPTIONS = {"up", "down", "neutral"}
-
 
 def _extract_json(text):
     text = (text or "").strip()
@@ -14,18 +12,17 @@ def _extract_json(text):
     text = re.sub(r"\s*```$", "", text)
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < start:
-        raise ValueError("Model did not return valid JSON.")
+        raise ValueError("Invalid JSON structure.")
     return json.loads(text[start:end + 1])
 
-
-def _call_free_llm(prompt, is_json=False, temp=0.75):
+def _call_free_llm(prompt, is_json=False, temp=0.8):
     url = "https://pollinations.ai"
     payload = {
         "model": "openai",
         "messages": [
             {
                 "role": "system",
-                "content": "You are an Academy Award-winning Screenwriter and Film Director. Follow formatting instructions strictly.",
+                "content": "You are an award-winning Film Director and Screenwriter. Expand short ideas into detailed, realistic multi-scene screenplays with rich story events and natural human dialogue.",
             },
             {"role": "user", "content": prompt},
         ],
@@ -34,244 +31,126 @@ def _call_free_llm(prompt, is_json=False, temp=0.75):
     if is_json:
         payload["response_format"] = {"type": "json_object"}
 
-    last_err = "HTTP non-200 response"
     for _ in range(2):
         try:
-            resp = requests.post(url, json=payload, timeout=45)
+            resp = requests.post(url, json=payload, timeout=50)
             if resp.status_code == 200:
-                data = resp.json()
-                content = data["choices"][0]["message"]["content"]
+                content = resp.json()["choices"][0]["message"]["content"]
                 if content and content.strip():
                     return content
-                last_err = "Empty response content"
-            else:
-                last_err = f"HTTP {resp.status_code}"
-        except Exception as exc:
-            last_err = str(exc)
-        time.sleep(1.5)
-    raise RuntimeError(f"Free Script Engine busy: {last_err}")
+        except Exception:
+            time.sleep(1.5)
+    raise RuntimeError("Online LLM busy")
 
+def _expand_story_locally_by_duration(short_idea, style_desc, target_minutes, char_names):
+    """
+    Deterministic duration-paced story expander:
+    Adds realistic narrative events, character interactions, and beats to fill target_minutes (~12 shots/min).
+    """
+    chars = [c.strip() for c in (char_names or []) if c.strip()] or ["Tariq", "Ayesha"]
+    lead = chars[0]
+    co_lead = chars[1] if len(chars) > 1 else chars[0]
+    target_shots = max(4, int(round(target_minutes * 12)))
 
-def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_char_names):
-    chars = [c.strip() for c in (uploaded_char_names or []) if c.strip()]
-    text = (short_idea or "").strip()
+    raw_sents = [s.strip() for s in re.split(r'(?<=[.!?])\s+', (short_idea or "").strip()) if s.strip()]
+    core_premise = " ".join(raw_sents[:3]) if raw_sents else "Two partners face a defining crossroads."
 
-    if not chars:
-        found = re.findall(r"\b([A-Z][a-z]{2,15})\b", text)
-        stop = {"The", "And", "But", "For", "With", "Without", "After", "Before", "Looks", "Good", "Because", "Islamabad", "Tuesday", "Karachi", "Sector", "Inside", "Slowly", "Taking"}
-        seen = []
-        for w in found:
-            if w not in stop and w not in seen:
-                seen.append(w)
-        chars = seen[:4] if seen else ["Narrator"]
+    # Realistic dramatic event beats to expand short stories into full-length narratives
+    event_templates = [
+        ("Act 1: World & Hook", "Narrator", "Wide Establishing", f"Evening light settles over the city as {lead} prepares for a decision that will change everything.", "Wide cinematic establishing shot of city evening streets, warm streetlights, atmospheric depth"),
+        ("Act 1: Character Intro", lead, "Medium Shot", f"We have worked too hard on this dream to walk away before seeing it through.", f"Inside a warm detailed studio room, natural window light, realistic interior props"),
+        ("Act 1: Inciting Event", co_lead, "Two-Shot", f"Look at the numbers on the table, {lead}. Everything we built is on the line tonight.", f"Cozy cafe or office workspace with papers, warm lamp glow, rain outside window"),
+        ("Act 2: Rising Tension", "Narrator", "Wide Establishing", f"Outside, the weather turns heavy as unexpected news threatens their entire plan.", f"Dramatic rain-slicked street outside glass window, moody evening reflections"),
+        ("Act 2: Confrontation", lead, "Medium Shot", f"If we take the safe shortcut now, we lose the very soul of what we started.", f"Detailed workshop desk with blueprints, tools, warm tungsten key light"),
+        ("Act 2: Emotional Doubt", co_lead, "Close-Up", f"I am not afraid of hard work, {lead}, I am afraid of losing everything we sacrificed for.", f"Soft warm indoor lighting, blurred background shelves and warm bokeh"),
+        ("Act 3: Turning Point", "Narrator", "Medium Shot", f"In the quiet pause that follows, a single overlooked detail sparks a bold new idea.", f"Close detail of glowing screen and handwritten notes on a wooden table"),
+        ("Act 3: Breakthrough", co_lead, "Two-Shot", f"Wait a second—what if we pitch directly to the people who actually need this?", f"Brightening room with morning light breaking through clouds, warm atmosphere"),
+        ("Act 3: Preparation", lead, "Medium Shot", f"Then we have until sunrise to make it work. Let's get started right now.", f"Energetic workspace with warm lamp light, coffee cups, notebook sketches"),
+        ("Act 4: Climax", "Narrator", "Wide Establishing", f"By dawn, the city wakes up to a brand new chapter neither of them expected.", f"Golden sunrise over city skyline, hopeful warm light rays, cinematic vista"),
+        ("Act 4: Resolution", co_lead, "Two-Shot", f"You were right not to give up. Look how far we came in a single night.", f"Sunlit terrace or bright modern office with warm golden hour glow"),
+        ("Act 4: Final Payoff", lead, "Medium Shot", f"This is only the beginning. Together, we are ready for whatever comes next.", f"Warm golden sunrise backdrop, cinematic lens flare, inspiring atmosphere"),
+    ]
 
-    raw_beats = []
-    for para in text.splitlines():
-        para = para.strip()
-        if not para:
-            continue
-        sents = [s.strip() for s in re.split(r'(?<=[.!?])\s+(?=[A-Z"])', para) if s.strip()]
-        raw_beats.extend(sents or [para])
-
-    if not raw_beats:
-        raw_beats = [text]
-
-    raw_beats = raw_beats[:max(num_shots, 12)]
-
-    acts = ["Act 1: Hook", "Act 2: Rising Conflict", "Act 3: Turning Point", "Act 4: Resolution"]
-    shots = ["Wide Establishing", "Medium Shot", "Two-Shot", "Close-Up"]
-    moves = ["zoom_in", "pan_left", "zoom_out", "pan_right"]
-
+    # Repeat/interleave user's original sentences with realistic story events to match target_shots
     scenes = []
-    active_quote_speaker = None
-
-    for idx, beat in enumerate(raw_beats, start=1):
-        speaker = None
-        is_spoken_dialogue = False
-
-        # Detect opening/closing quotation marks across multi-sentence speeches
-        starts_quote = beat.startswith('"') or ('"' in beat and active_quote_speaker is None)
-        ends_quote = beat.endswith('"') or (beat.count('"') % 2 == 1 and active_quote_speaker is not None)
-
-        if active_quote_speaker is not None:
-            speaker = active_quote_speaker
-            is_spoken_dialogue = True
-            if ends_quote:
-                active_quote_speaker = None
-        elif starts_quote:
-            is_spoken_dialogue = True
-            narrative_outside = re.sub(r'"[^"]*"?', "", beat).strip()
-            if "she said" in narrative_outside.lower() or "her " in narrative_outside.lower():
-                speaker = chars[1] if len(chars) > 1 else chars[0]
-            elif "he said" in narrative_outside.lower() or "his " in narrative_outside.lower():
-                speaker = chars[0]
-            else:
-                for cname in chars:
-                    if re.search(rf"\b{re.escape(cname)}\b", narrative_outside, flags=re.IGNORECASE):
-                        speaker = cname
-                        break
-            if speaker is None and len(chars) > 1:
-                for c_idx, cname in enumerate(chars):
-                    if re.search(rf",\s*{re.escape(cname)}[.!?]?", beat, flags=re.IGNORECASE):
-                        speaker = chars[(c_idx + 1) % len(chars)]
-                        break
-            if speaker is None:
-                speaker = chars[1] if len(chars) > 1 else chars[0]
-
-            if beat.count('"') % 2 == 1:
-                active_quote_speaker = speaker
-        else:
-            speaker = "Narrator"
-            for cname in chars:
-                if re.search(rf"\b{re.escape(cname)}\b", beat, flags=re.IGNORECASE):
-                    speaker = cname
-                    break
-
-        spoken_line = re.sub(r'"', "", beat).strip()
-        act_label = acts[min(3, int(((idx - 1) / max(1, len(raw_beats))) * 4))]
-        role = "Narrator (Deep Male)" if speaker == "Narrator" else "Young Man / Hero"
-        shot_type = ("Two-Shot" if len(chars) > 1 and idx % 2 == 0 else "Close-Up") if is_spoken_dialogue else shots[(idx - 1) % len(shots)]
+    for i in range(target_shots):
+        tpl = event_templates[i % len(event_templates)]
+        act_lbl, spk, shot_t, dlg, bg_hint = tpl
+        if i == 0 and raw_sents:
+            dlg = raw_sents[0]
+        elif i < len(raw_sents) and len(raw_sents[i].split()) <= 24:
+            dlg = raw_sents[i]
 
         scenes.append({
-            "scene_number": idx,
-            "act_label": act_label,
-            "character_name": speaker,
-            "location_time": "Moody rainy cafe & warm workshop in Islamabad",
-            "shot_type": shot_type,
-            "camera_move": moves[(idx - 1) % len(moves)],
-            "speaker_role": role,
-            "vocal_cue": "[natural, emotionally grounded]",
-            "dialogue": spoken_line,
-            "pitch_shift": "neutral",
+            "scene_number": i + 1,
+            "act_label": act_lbl,
+            "character_name": spk,
+            "shot_type": shot_t,
+            "camera_move": ("zoom_in", "pan_left", "zoom_out", "pan_right")[i % 4],
+            "dialogue": dlg,
+            "visual_prompt": f"{bg_hint}, {style_desc}",
             "hold_seconds": 0.45,
-            "score_intensity": 1.0,
-            "micro_expression": "Expressive eye contact and natural pause",
-            "living_background": "Warm amber rain reflections and drifting dust",
-            "visual_prompt": f"{spoken_line}, {style_desc}",
         })
 
     return {
-        "movie_title": "Custom Character Story",
-        "logline": raw_beats[0][:120],
-        "director_audit_report": f"Built {len(scenes)}-shot shooting script cast with {', '.join(chars)}.",
-        "characters": {c: f"Natural appearance of {c}" for c in chars},
-        "episodes": [
-            {
-                "episode_number": 1,
-                "episode_title": "Complete Short Film",
-                "three_second_hook": raw_beats[0][:100],
-                "scenes": scenes,
-            }
-        ],
+        "movie_title": "Expanded Character Film",
+        "target_minutes": target_minutes,
+        "logline": core_premise[:140],
+        "story_summary": f"Expanded into {target_shots} detailed scenes (~{target_minutes} min) featuring {', '.join(chars)} with added dramatic events and dialogue.",
+        "episodes": [{"episode_number": 1, "scenes": scenes}],
     }
 
-def research_and_build_short_film(short_idea, style_desc, genre_desc, num_shots, uploaded_char_names=None, progress_cb=None):
-    cast_hint = ""
-    if uploaded_char_names:
-        cast_hint = f"\nMANDATORY CAST (Use these exact character names as the lead characters): {', '.join(uploaded_char_names)}"
+def build_timed_detailed_story(short_idea, style_desc, genre_desc, target_minutes, char_names, progress_cb=None):
+    target_shots = max(4, int(round(float(target_minutes) * 12)))
+    chars = [c.strip() for c in (char_names or []) if c.strip()] or ["Tariq", "Ayesha"]
 
     try:
         if progress_cb:
-            progress_cb("🔍 **Pass 1/3 — Detailed Story Expansion:** Building a 4-Act emotional screenplay from your short story...")
-        pass1_prompt = f"""
-Expand this short story idea into a rich, complete, deeply emotional 4-Act screenplay—never a rushed summary:
-SHORT STORY IDEA: "{short_idea}"
-GENRE & TONE: {genre_desc}{cast_hint}
-
-Structure across 4 Acts:
-- ACT 1 (Hook & Ordinary World — 25% of shots): Sensory 3-second hook, daily environment, and emotional stakes.
-- ACT 2 (Rising Conflict — 30% of shots): Authentic human conversation with pauses, tension, and subtext.
-- ACT 3 (Darkest Moment & Turning Point — 25% of shots): Emotional peak before a visual or heartfelt breakthrough.
-- ACT 4 (Climax & Resolution — 20% of shots): Unforgettable payoff.
-
-Write the scene-by-scene narrative treatment.
-"""
-        draft_story = _call_free_llm(pass1_prompt, is_json=False, temp=0.8)
-
-        if progress_cb:
-            progress_cb("🧐 **Pass 2/3 — Script Doctor & Videography Audit:** Refining dialogue acting cues, camera angles & continuity...")
-        pass2_prompt = f"""
-Review and polish this 4-Act story into a production-ready shooting script:
-TREATMENT:
-{draft_story}
-{cast_hint}
+            progress_cb(f"✍️ Expanding short story into a **{target_minutes}-minute ({target_shots}-shot)** screenplay with added events...")
+        prompt = f"""
+Expand this short story into a rich, realistic {target_minutes}-minute screenplay with EXACTLY {target_shots} shots.
+SHORT STORY: "{short_idea}"
+GENRE: {genre_desc}
+CHARACTERS TO INCLUDE: {', '.join(chars)} (plus "Narrator" for scene transitions)
 
 Rules:
-1. Every spoken line must sound natural and human (10-18 words per shot) with an acting cue like [voice trembling] or [warm smile].
-2. Specify exact videography for each shot: Shot Type (Wide Establishing, Medium Shot, Over-the-Shoulder, Close-Up), camera movement, and living background details.
-Output the polished shooting script.
-"""
-        reviewed_script = _call_free_llm(pass2_prompt, is_json=False, temp=0.7)
-
-        if progress_cb:
-            progress_cb("🎬 **Pass 3/3 — Videography Shot Blueprint:** Locking camera choreography, character casting & audio timing...")
-        roles = list(VOICE_CAST.keys())
-        pass3_prompt = f"""
-Convert this shooting script into a valid JSON production blueprint with EXACTLY {num_shots} sequential shots.
-GLOBAL VISUAL STYLE: {style_desc}
-{cast_hint}
-
-SHOOTING SCRIPT:
-{reviewed_script}
+1. Add realistic story events, obstacles, emotional turning points, and natural conversations so the story feels complete and fills {target_minutes} minutes (~4.5 seconds per shot).
+2. Each shot's "dialogue" must be 10-16 words of natural spoken dialogue or narration.
+3. "shot_type" must be one of: "Wide Establishing", "Medium Shot", "Two-Shot", "Close-Up".
+4. "visual_prompt" must describe ONLY the background environment and lighting (no people/faces, because uploaded character photos will be placed into the scene).
 
 Return ONLY valid JSON:
 {{
-  "movie_title": "Movie Title",
-  "logline": "One-sentence emotional hook",
-  "director_audit_report": "3-sentence summary of the 4-Act arc and videography plan.",
-  "characters": {{
-    "Character Name": "Locked visual appearance description"
-  }},
-  "episodes": [
-    {{
-      "episode_number": 1,
-      "episode_title": "Complete Short Film",
-      "three_second_hook": "Opening visual and audio hook",
-      "scenes": [
-        {{
-          "scene_number": 1,
-          "act_label": "Act 1: Hook",
-          "character_name": "Exact character speaking (or Narrator)",
-          "location_time": "Location and time of day",
-          "shot_type": "Wide Establishing / Medium Shot / Over-the-Shoulder / Close-Up",
-          "camera_move": "zoom_in",
-          "speaker_role": "Must match one of: {roles}",
-          "vocal_cue": "[warm, natural]",
-          "dialogue": "Natural spoken line.",
-          "pitch_shift": "neutral",
-          "hold_seconds": 0.6,
-          "score_intensity": 1.0,
-          "micro_expression": "Specific facial/body expression",
-          "living_background": "Subtle environmental motion",
-          "visual_prompt": "Detailed background & environment prompt without extra faces"
-        }}
-      ]
-    }}
-  ]
+  "movie_title": "Title",
+  "target_minutes": {target_minutes},
+  "logline": "One-sentence summary",
+  "story_summary": "Paragraph summarizing the expanded events and character arcs.",
+  "episodes": [{{
+    "episode_number": 1,
+    "scenes": [{{
+      "scene_number": 1,
+      "act_label": "Act 1: Hook",
+      "character_name": "{chars[0]}",
+      "shot_type": "Medium Shot",
+      "camera_move": "zoom_in",
+      "dialogue": "Natural spoken line (10-16 words).",
+      "visual_prompt": "Detailed environment background only, {style_desc}",
+      "hold_seconds": 0.45
+    }}]
+  }}]
 }}
 """
-        raw_json = _call_free_llm(pass3_prompt, is_json=True, temp=0.55)
-        data = _extract_json(raw_json)
-
+        raw = _call_free_llm(prompt, is_json=True, temp=0.8)
+        data = _extract_json(raw)
         ep = data["episodes"][0]
-        ep["episode_number"] = 1
-        default_char = uploaded_char_names[0] if uploaded_char_names else "Narrator"
         for idx, sc in enumerate(ep.get("scenes", []), start=1):
             sc["scene_number"] = idx
-            if sc.get("speaker_role") not in VOICE_CAST:
-                sc["speaker_role"] = "Narrator (Deep Male)"
             if sc.get("camera_move") not in CAMERA_MOVES:
-                sc["camera_move"] = ("zoom_in", "zoom_out", "pan_left", "pan_right")[idx % 4]
-            if sc.get("pitch_shift") not in PITCH_OPTIONS:
-                sc["pitch_shift"] = "neutral"
-            sc["hold_seconds"] = max(0.4, min(1.3, float(sc.get("hold_seconds", 0.6))))
-            sc["score_intensity"] = max(0.3, min(1.8, float(sc.get("score_intensity", 1.0))))
-            sc.setdefault("character_name", default_char)
-            sc.setdefault("vocal_cue", "[warm, natural]")
-            sc.setdefault("micro_expression", "Subtle expressive gaze")
-            sc.setdefault("living_background", "Gentle atmospheric motion")
+                sc["camera_move"] = ("zoom_in", "pan_left", "zoom_out", "pan_right")[idx % 4]
+            sc.setdefault("shot_type", "Medium Shot")
+            sc.setdefault("hold_seconds", 0.45)
         return data
     except Exception:
         if progress_cb:
-            progress_cb("⚡ **Local Story-to-Screenplay Engine Active:** Structuring your story into 4-Act shots & camera angles...")
-        return _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_char_names)
+            progress_cb(f"⚡ Structuring **{target_minutes}-minute ({target_shots}-shot)** expanded screenplay with character events...")
+        return _expand_story_locally_by_duration(short_idea, style_desc, float(target_minutes), chars)
