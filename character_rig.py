@@ -1,89 +1,102 @@
 import cv2
 import numpy as np
 
+
 class CharacterRigAnimator:
-    """Self-contained facial lip-sync, eye-blink, and head-motion animator using OpenCV & NumPy."""
+    """CPU facial lip-sync, eye-blink, and head-motion animator with safe fallback (zero floating ovals)."""
 
     def __init__(self, base_rgb_arr):
         self.base = base_rgb_arr.copy()
         self.h, self.w = self.base.shape[:2]
-        self.face_box = self._detect_face()
+        self.landmarks = self._detect_mediapipe_landmarks()
+        self.face_box = None if self.landmarks is not None else self._detect_haar_face()
 
-    def _detect_face(self):
+    def _detect_mediapipe_landmarks(self):
+        try:
+            import mediapipe as mp
+            with mp.solutions.face_mesh.FaceMesh(
+                static_image_mode=True,
+                max_num_faces=1,
+                refine_landmarks=True,
+                min_detection_confidence=0.35,
+            ) as fm:
+                res = fm.process(self.base)
+                if res.multi_face_landmarks:
+                    pts = res.multi_face_landmarks[0].landmark
+                    return np.array([(int(p.x * self.w), int(p.y * self.h)) for p in pts], dtype=np.int32)
+        except Exception:
+            pass
+        return None
+
+    def _detect_haar_face(self):
         gray = cv2.cvtColor(self.base, cv2.COLOR_RGB2GRAY)
-        for cascade_name in ("haarcascade_frontalface_default.xml", "haarcascade_frontalface_alt2.xml"):
-            path = cv2.data.haarcascades + cascade_name
-            clf = cv2.CascadeClassifier(path)
+        for cascade in ("haarcascade_frontalface_default.xml", "haarcascade_frontalface_alt2.xml"):
+            clf = cv2.CascadeClassifier(cv2.data.haarcascades + cascade)
             if not clf.empty():
-                faces = clf.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(int(self.w * 0.14), int(self.h * 0.10)))
+                faces = clf.detectMultiScale(gray, scaleFactor=1.08, minNeighbors=3, minSize=(28, 28))
                 if len(faces) > 0:
-                    # Pick largest face
-                    fx, fy, fw, fh = max(faces, key=lambda b: b[2] * b[3])
-                    return int(fx), int(fy), int(fw), int(fh)
-        # Smart upper-center portrait fallback for stylized 2D/3D cartoons
-        fw = int(self.w * 0.36)
-        fh = int(self.h * 0.24)
-        fx = (self.w - fw) // 2
-        fy = int(self.h * 0.22)
-        return fx, fy, fw, fh
+                    return tuple(int(v) for v in max(faces, key=lambda b: b[2] * b[3]))
+        return None
+
+    def _warp_region_vertical(self, frame, cx, cy, rx, ry, shift_y):
+        x0, x1 = max(0, cx - rx), min(self.w, cx + rx)
+        y0, y1 = max(0, cy - ry), min(self.h, cy + ry)
+        if x1 <= x0 + 4 or y1 <= y0 + 4 or abs(shift_y) < 0.3:
+            return
+
+        patch = frame[y0:y1, x0:x1].astype(np.float32)
+        ph, pw = patch.shape[:2]
+        yy, xx = np.mgrid[0:ph, 0:pw].astype(np.float32)
+
+        nx = (xx - pw * 0.5) / max(1.0, pw * 0.5)
+        ny = (yy - ph * 0.5) / max(1.0, ph * 0.5)
+        weight = np.exp(-2.8 * (nx * nx + ny * ny))
+
+        map_y = np.clip(yy - shift_y * weight, 0, ph - 1)
+        warped = cv2.remap(patch, xx, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        frame[y0:y1, x0:x1] = warped.astype(np.uint8)
 
     def render_animated_character(self, t, speak_energy, is_narrator=False):
         frame = self.base.copy()
-        fx, fy, fw, fh = self.face_box
+        blink_cycle = t % 3.4
+        blink = np.sin(((blink_cycle - 3.05) / 0.14) * np.pi) if 3.05 <= blink_cycle <= 3.19 else 0.0
+        mouth_open = 0.0 if is_narrator else min(1.0, speak_energy * 2.6)
 
-        # 1. Natural Eye Blink every 3.2 seconds (duration ~0.14s)
-        blink_cycle = t % 3.2
-        blink_amount = 0.0
-        if 2.85 <= blink_cycle <= 2.99:
-            blink_amount = np.sin(((blink_cycle - 2.85) / 0.14) * np.pi)
+        if self.landmarks is not None:
+            pts = self.landmarks
+            lip_top, lip_bot, chin = pts[13], pts[14], pts[152]
+            face_h = max(16, int(np.linalg.norm(pts[10] - chin)))
+            face_w = max(16, int(np.linalg.norm(pts[234] - pts[454])))
 
-        if blink_amount > 0.05:
-            eye_y = int(fy + fh * 0.36)
-            eye_h = max(2, int(fh * 0.08 * blink_amount))
-            for ex_ratio in (0.32, 0.68):
-                ex = int(fx + fw * ex_ratio)
-                ew = max(6, int(fw * 0.13))
-                y0 = max(0, eye_y - eye_h)
-                y1 = min(self.h, eye_y + eye_h)
-                x0 = max(0, ex - ew)
-                x1 = min(self.w, ex + ew)
-                if y1 > y0 and x1 > x0:
-                    # Blend upper eyelid skin tone smoothly over eye
-                    lid_color = np.median(frame[max(0, y0 - 4):y0 + 1, x0:x1], axis=(0, 1))
-                    frame[y0:y1, x0:x1] = (frame[y0:y1, x0:x1] * (1 - blink_amount) + lid_color * blink_amount).astype(np.uint8)
+            if blink > 0.05:
+                for eye_idx in (159, 386):
+                    ex, ey = pts[eye_idx]
+                    self._warp_region_vertical(frame, ex, ey, int(face_w * 0.11), int(face_h * 0.06), blink * face_h * 0.032)
 
-        # 2. Voice-Synced Mouth & Jaw Lip-Sync (active when character speaks)
-        mouth_open = 0.0 if is_narrator else min(1.0, speak_energy * 2.4)
-        if mouth_open > 0.08:
-            mx = int(fx + fw * 0.50)
-            my = int(fy + fh * 0.74)
-            mw = max(8, int(fw * 0.18))
-            mh = max(3, int(fh * 0.085 * mouth_open))
+            if mouth_open > 0.06:
+                mx, my = int((lip_top[0] + lip_bot[0]) // 2), int(lip_bot[1])
+                jaw_drop = mouth_open * face_h * 0.055
+                self._warp_region_vertical(frame, mx, my + int(face_h * 0.04), int(face_w * 0.24), int(face_h * 0.14), jaw_drop)
+                cavity_h = max(1, int(jaw_drop * 0.50))
+                cavity_w = max(3, int(face_w * 0.10))
+                cv2.ellipse(frame, (mx, int(lip_top[1]) + cavity_h), (cavity_w, cavity_h), 0, 0, 360, (28, 16, 18), -1)
 
-            y_top = max(0, my - mh)
-            y_bot = min(self.h, my + mh * 2)
-            x_left = max(0, mx - mw)
-            x_right = min(self.w, mx + mw)
+            center = (int(pts[1][0]), int(pts[1][1]))
+        elif self.face_box is not None:
+            fx, fy, fw, fh = self.face_box
+            if blink > 0.05:
+                for rx_ratio in (0.33, 0.67):
+                    self._warp_region_vertical(frame, int(fx + fw * rx_ratio), int(fy + fh * 0.36), int(fw * 0.12), int(fh * 0.07), blink * fh * 0.04)
+            if mouth_open > 0.06:
+                mx, my = int(fx + fw * 0.50), int(fy + fh * 0.76)
+                drop = mouth_open * fh * 0.060
+                self._warp_region_vertical(frame, mx, my, int(fw * 0.20), int(fh * 0.12), drop)
+                cv2.ellipse(frame, (mx, my), (max(3, int(fw * 0.09)), max(1, int(drop * 0.50))), 0, 0, 360, (28, 16, 18), -1)
+            center = (fx + fw // 2, fy + fh // 2)
+        else:
+            # If face is too small in a wide shot, never draw an artificial oval—use subtle breathing & head-bob only
+            center = (self.w // 2, int(self.h * 0.35))
 
-            if y_bot > y_top + 4 and x_right > x_left + 4:
-                # Pull lower jaw pixels downward proportionally to syllable volume
-                jaw_patch = frame[my:y_bot, x_left:x_right].copy()
-                shift = max(1, int(mh * 0.75))
-                if jaw_patch.shape[0] > shift:
-                    frame[my + shift:y_bot, x_left:x_right] = jaw_patch[:-shift]
-                # Render natural shaded inner mouth cavity
-                cv2.ellipse(
-                    frame,
-                    (mx, my + max(1, shift // 2)),
-                    (max(3, int(mw * 0.65)), max(2, int(mh * 0.65))),
-                    0, 0, 360,
-                    (32, 18, 20),
-                    -1,
-                )
-
-        # 3. Subtle Conversational Head Tilt & Micro-Movement
-        tilt_angle = (speak_energy * 1.6 * np.sin(2 * np.pi * 2.2 * t)) + (0.4 * np.sin(2 * np.pi * 0.35 * t))
-        center = (fx + fw // 2, fy + fh // 2)
-        rot_mat = cv2.getRotationMatrix2D(center, tilt_angle, 1.015)
-        frame = cv2.warpAffine(frame, rot_mat, (self.w, self.h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
-        return frame
+        tilt_angle = (speak_energy * 1.1 * np.sin(2 * np.pi * 2.1 * t)) + (0.30 * np.sin(2 * np.pi * 0.35 * t))
+        rot_mat = cv2.getRotationMatrix2D(center, tilt_angle, 1.012)
+        return cv2.warpAffine(frame, rot_mat, (self.w, self.h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
