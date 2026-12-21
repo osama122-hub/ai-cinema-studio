@@ -1,6 +1,5 @@
-import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
 CHARACTER_PRESETS = {
     "Young Man (Casual Olive Jacket)": {
@@ -46,7 +45,6 @@ CHARACTER_PRESETS = {
 }
 
 def extract_character_cutout(pil_img):
-    """Isolates uploaded 2D character avatar cleanly."""
     rgba = pil_img.convert("RGBA")
     alpha_arr = np.asarray(rgba)[:, :, 3]
     if np.min(alpha_arr) < 200 and np.mean(alpha_arr < 240) > 0.08:
@@ -55,7 +53,6 @@ def extract_character_cutout(pil_img):
     return rgba
 
 def paint_2d_background(prompt_text, width, height, seed=42):
-    """Draws a crisp, vibrant 2D illustrated animated background matching the story scene."""
     p = (prompt_text or "").lower()
     rng = np.random.default_rng(seed)
 
@@ -77,7 +74,6 @@ def paint_2d_background(prompt_text, width, height, seed=42):
     draw = ImageDraw.Draw(bg, "RGBA")
 
     if mode in ("night_rain", "golden"):
-        # 2D Illustrated City Skyline & Street
         x = 0
         while x < width:
             bw = int(rng.integers(int(width * 0.14), int(width * 0.25)))
@@ -92,7 +88,6 @@ def paint_2d_background(prompt_text, width, height, seed=42):
                         draw.rectangle([(wx, wy), (wx + 10, wy + 14)], fill=w_col)
             x += bw + 4
 
-        # Street & glowing 2D streetlamp
         draw.rectangle([(0, int(height * 0.74)), (width, height)], fill=(28, 34, 44, 255))
         draw.line([(0, int(height * 0.74)), (width, int(height * 0.74))], fill=(90, 110, 140, 255), width=3)
         lx = int(width * 0.16)
@@ -107,57 +102,32 @@ def paint_2d_background(prompt_text, width, height, seed=42):
                 draw.line([(rx, ry), (rx - 8, ry + 28)], fill=(190, 225, 255, 95), width=2)
 
     elif mode == "office":
-        # 2D Modern Startup Office with Window, Bookshelf & Glowing Monitor
-        draw.rectangle([(int(width * 0.10), int(height * 0.14)), (int(width * 0.90), int(height * 0.56))],
-                       fill=(26, 42, 68, 255), outline=(34, 40, 52, 255), width=6)
+        draw.rectangle([(int(width * 0.10), int(height * 0.14)), (int(width * 0.90), int(height * 0.56))], fill=(26, 42, 68, 255), outline=(34, 40, 52, 255), width=6)
         draw.line([(width // 2, int(height * 0.14)), (width // 2, int(height * 0.56))], fill=(34, 40, 52, 255), width=5)
-        # Rain outside window
         for _ in range(45):
             rx = int(rng.integers(int(width * 0.12), int(width * 0.88)))
             ry = int(rng.integers(int(height * 0.16), int(height * 0.54)))
             draw.line([(rx, ry), (rx - 5, ry + 18)], fill=(170, 210, 250, 90), width=1)
-        # Wooden Desk & Glowing Laptop
         draw.rectangle([(0, int(height * 0.74)), (width, height)], fill=(112, 74, 48, 255), outline=(62, 38, 24, 255), width=3)
-        mx = int(width * 0.72)
-        my = int(height * 0.63)
+        mx, my = int(width * 0.72), int(height * 0.63)
         draw.rectangle([(mx - 42, my), (mx + 42, my + 52)], fill=(30, 36, 46, 255), outline=(18, 22, 28, 255), width=2)
         draw.rectangle([(mx - 36, my + 5), (mx + 36, my + 44)], fill=(110, 195, 255, 230))
         draw.rectangle([(mx - 52, my + 52), (mx + 52, my + 58)], fill=(54, 62, 74, 255))
 
     else:
-        # 2D Warm Cozy Cafe with Hanging Pendant Lamps & Wooden Table
-        for idx_w, wx in enumerate((0.18, 0.52)):
+        for wx in (0.18, 0.52):
             x0, x1 = int(width * wx), int(width * (wx + 0.30))
-            draw.rectangle([(x0, int(height * 0.15)), (x1, int(height * 0.58))],
-                           fill=(36, 48, 72, 255), outline=(58, 36, 26, 255), width=6)
+            draw.rectangle([(x0, int(height * 0.15)), (x1, int(height * 0.58))], fill=(36, 48, 72, 255), outline=(58, 36, 26, 255), width=6)
         for lx_r in (0.30, 0.70):
             lx = int(width * lx_r)
             draw.line([(lx, 0), (lx, int(height * 0.16))], fill=(35, 25, 20, 255), width=3)
-            draw.polygon([(lx - 26, int(height * 0.20)), (lx + 26, int(height * 0.20)), (lx + 12, int(height * 0.15)), (lx - 12, int(height * 0.15))],
-                         fill=(235, 165, 65, 255), outline=(45, 30, 20, 255))
+            draw.polygon([(lx - 26, int(height * 0.20)), (lx + 26, int(height * 0.20)), (lx + 12, int(height * 0.15)), (lx - 12, int(height * 0.15))], fill=(235, 165, 65, 255), outline=(45, 30, 20, 255))
             draw.ellipse([(lx - 55, int(height * 0.18)), (lx + 55, int(height * 0.32))], fill=(255, 215, 120, 45))
         draw.rectangle([(0, int(height * 0.75)), (width, height)], fill=(124, 78, 48, 255), outline=(66, 40, 24, 255), width=3)
 
     return bg
 
-def draw_2d_animated_character(
-    canvas_rgba,
-    cx,
-    bottom_y,
-    scale_h,
-    preset_name="Young Man (Casual Olive Jacket)",
-    mouth_state=0,
-    blink=False,
-    emotion="neutral",
-    gesture_phase=0.0,
-    facing="front",
-):
-    """
-    Draws an expressive 2D cel-shaded animated character with:
-    - Real animated mouth shapes (0=closed smile, 1=half open, 2=wide open 'O'/'A')
-    - Blinking eyes & expressive eyebrows
-    - Animated hand/arm gesture during speech
-    """
+def draw_2d_animated_character(canvas_rgba, cx, bottom_y, scale_h, preset_name="Young Man (Casual Olive Jacket)", mouth_state=0, blink=False, emotion="neutral", gesture_phase=0.0):
     cfg = CHARACTER_PRESETS.get(preset_name, next(iter(CHARACTER_PRESETS.values())))
     draw = ImageDraw.Draw(canvas_rgba, "RGBA")
     outline = (26, 22, 24, 255)
@@ -178,55 +148,36 @@ def draw_2d_animated_character(
     torso_top = neck_top + neck_h - 4
     torso_bot = torso_top + torso_h
 
-    # 1. Back hair (for female characters)
     if cfg["gender"] == "female":
-        draw.rounded_rectangle(
-            [(cx - int(head_r * 1.18), head_cy - int(head_r * 0.6)),
-             (cx + int(head_r * 1.18), torso_top + int(torso_h * 0.45))],
-            radius=int(head_r * 0.65),
-            fill=hair,
-            outline=outline,
-            width=3,
-        )
+        draw.rounded_rectangle([(cx - int(head_r * 1.18), head_cy - int(head_r * 0.6)), (cx + int(head_r * 1.18), torso_top + int(torso_h * 0.45))], radius=int(head_r * 0.65), fill=hair, outline=outline, width=3)
 
-    # 2. Legs / Pants
-    leg_w = int(torso_w * 0.42)
     draw.rounded_rectangle([(cx - torso_w // 2 + 4, torso_bot - 8), (cx - 3, bottom_y)], radius=10, fill=pants, outline=outline, width=3)
     draw.rounded_rectangle([(cx + 3, torso_bot - 8), (cx + torso_w // 2 - 4, bottom_y)], radius=10, fill=pants, outline=outline, width=3)
+    draw.rounded_rectangle([(cx - torso_w // 2, torso_top), (cx + torso_w // 2, torso_bot)], radius=int(head_r * 0.45), fill=shirt, outline=outline, width=3)
+    draw.polygon([(cx - int(neck_w * 0.65), torso_top), (cx + int(neck_w * 0.65), torso_top), (cx, torso_top + int(torso_h * 0.36))], fill=(245, 245, 248, 255), outline=outline)
 
-    # 3. Torso / Jacket / Top
-    draw.rounded_rectangle(
-        [(cx - torso_w // 2, torso_top), (cx + torso_w // 2, torso_bot)],
-        radius=int(head_r * 0.45),
-        fill=shirt,
-        outline=outline,
-        width=3,
-    )
-    # Inner white tee V-neck accent
-    draw.polygon(
-        [(cx - int(neck_w * 0.65), torso_top), (cx + int(neck_w * 0.65), torso_top), (cx, torso_top + int(torso_h * 0.36))],
-        fill=(245, 245, 248, 255),
-        outline=outline,
-    )
-
-    # 4. Animated Arms & Expressive Hand Gesture
     arm_w = int(head_r * 0.46)
     gest_lift = int(np.sin(gesture_phase) * head_r * 0.38) if mouth_state > 0 else 0
-    # Left arm (resting or subtle sway)
-    draw.rounded_rectangle(
-        [(cx - torso_w // 2 - arm_w + 6, torso_top + 8), (cx - torso_w // 2 + 8, torso_bot - 8)],
-        radius=12,
-        fill=shirt,
-        outline=outline,
-        width=3,
-    )
-    # Right arm (gestures upward when speaking)
+    draw.rounded_rectangle([(cx - torso_w // 2 - arm_w + 6, torso_top + 8), (cx - torso_w // 2 + 8, torso_bot - 8)], radius=12, fill=shirt, outline=outline, width=3)
     r_hand_y = torso_bot - 10 - max(0, gest_lift)
-    draw.rounded_rectangle(
-        [(cx + torso_w // 2 - 8, torso_top + 8), (cx + torso_w // 2 + arm_w - 6, r_hand_y)],
-        radius=12,
-        fill=shirt,
-        outline=outline,
-        width=3,
-    )
-    draw.ellipse(
+    draw.rounded_rectangle([(cx + torso_w // 2 - 8, torso_top + 8), (cx + torso_w // 2 + arm_w - 6, r_hand_y)], radius=12, fill=shirt, outline=outline, width=3)
+    draw.ellipse([(cx + torso_w // 2 - 6, r_hand_y - 8), (cx + torso_w // 2 + arm_w - 8, r_hand_y + int(arm_w * 0.85))], fill=skin, outline=outline, width=2)
+
+    draw.rectangle([(cx - neck_w // 2, neck_top), (cx + neck_w // 2, torso_top + 6)], fill=skin, outline=outline, width=3)
+    draw.ellipse([(cx - head_r, head_cy - int(head_r * 1.06)), (cx + head_r, head_cy + int(head_r * 1.06))], fill=skin, outline=outline, width=3)
+    draw.pieslice([(cx - int(head_r * 1.05), head_cy - int(head_r * 1.15)), (cx + int(head_r * 1.05), head_cy + int(head_r * 0.45))], start=185, end=355, fill=hair, outline=outline, width=3)
+
+    if cfg.get("beard"):
+        draw.arc([(cx - int(head_r * 0.78), head_cy - int(head_r * 0.10)), (cx + int(head_r * 0.78), head_cy + int(head_r * 0.96))], start=15, end=165, fill=(42, 34, 32, 190), width=max(3, int(head_r * 0.11)))
+
+    eye_dx = int(head_r * 0.38)
+    eye_y = head_cy - int(head_r * 0.08)
+    eye_r = max(4, int(head_r * 0.13))
+    brow_y = eye_y - int(head_r * 0.24) - (3 if mouth_state == 2 else 0)
+
+    for side in (-1, 1):
+        ex = cx + side * eye_dx
+        draw.line([(ex - eye_r - 2, brow_y), (ex + eye_r + 2, brow_y + (2 if emotion == "worried" and side == 1 else 0))], fill=hair, width=max(2, int(head_r * 0.07)))
+        if blink:
+            draw.line([(ex - eye_r, eye_y), (ex + eye_r, eye_y)], fill=outline, width=3)
+        else:
