@@ -1,11 +1,9 @@
-import time
 import urllib.parse
 from io import BytesIO
 import cv2
 import numpy as np
 import requests
 from PIL import Image, ImageDraw, ImageFilter
-
 
 def extract_natural_character_cutout(pil_img):
     rgba = pil_img.convert("RGBA")
@@ -37,7 +35,6 @@ def extract_natural_character_cutout(pil_img):
     except Exception:
         return rgba
 
-
 def _render_procedural_cinema_plate(prompt_text, width, height, seed=42):
     p = (prompt_text or "").lower()
     if any(k in p for k in ("rain", "monsoon", "night", "dark", "storm", "street")):
@@ -45,14 +42,19 @@ def _render_procedural_cinema_plate(prompt_text, width, height, seed=42):
         bot_c = np.array([10, 15, 24], dtype=np.float32)
         bokeh_c = (110, 185, 235)
         is_rain = True
-    elif any(k in p for k in ("workshop", "garage", "golden", "warm", "tea", "chai", "cafe", "lamp")):
-        top_c = np.array([165, 98, 46], dtype=np.float32)
-        bot_c = np.array([34, 24, 28], dtype=np.float32)
+    elif any(k in p for k in ("sunrise", "dawn", "morning", "golden", "hopeful", "terrace")):
+        top_c = np.array([235, 145, 72], dtype=np.float32)
+        bot_c = np.array([58, 42, 68], dtype=np.float32)
+        bokeh_c = (255, 225, 155)
+        is_rain = False
+    elif any(k in p for k in ("workshop", "cafe", "office", "warm", "lamp", "studio", "desk")):
+        top_c = np.array([155, 94, 48], dtype=np.float32)
+        bot_c = np.array([32, 24, 30], dtype=np.float32)
         bokeh_c = (255, 205, 115)
         is_rain = False
     else:
-        top_c = np.array([68, 92, 118], dtype=np.float32)
-        bot_c = np.array([24, 30, 42], dtype=np.float32)
+        top_c = np.array([64, 88, 116], dtype=np.float32)
+        bot_c = np.array([22, 28, 40], dtype=np.float32)
         bokeh_c = (220, 210, 185)
         is_rain = False
 
@@ -86,55 +88,57 @@ def _render_procedural_cinema_plate(prompt_text, width, height, seed=42):
 
     horizon_y = int(height * 0.75)
     draw.rectangle([(0, horizon_y), (width, height)], fill=(14, 16, 22, 130))
-    return bg.filter(ImageFilter.GaussianBlur(radius=2.5))
+    return bg.filter(ImageFilter.GaussianBlur(radius=2.0))
 
-
-def generate_free_scene_plate(prompt_text, width, height, seed=42):
-    clean_prompt = f"{prompt_text}. Cinematic film background, natural lighting, shallow depth of field, no text, no watermarks."
-    encoded = urllib.parse.quote(clean_prompt[:900])
+def generate_scene_image(visual_prompt, char_cutout_rgba, co_star_cutout_rgba, width, height, shot_type="Medium Shot", seed=42):
+    """Creates a complete scene image (background + character framing) inside the portal."""
+    clean_prompt = f"{visual_prompt}. Scenic background only, no people, cinematic lighting, shallow depth of field, no text."
+    encoded = urllib.parse.quote(clean_prompt[:850])
     url = f"https://pollinations.ai{encoded}?width={width}&height={height}&seed={seed}&nologo=true"
+
+    bg_pil = None
     try:
-        resp = requests.get(url, timeout=30)
+        resp = requests.get(url, timeout=22)
         if resp.status_code == 200 and len(resp.content) > 5000:
-            img = Image.open(BytesIO(resp.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-            if float(np.std(np.asarray(img))) > 10.0:
-                return img, "Pollinations Cinema"
+            cand = Image.open(BytesIO(resp.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+            if float(np.std(np.asarray(cand))) > 10.0:
+                bg_pil = cand
     except Exception:
         pass
 
-    return _render_procedural_cinema_plate(prompt_text, width, height, seed=seed), "Local Cinema Stage"
+    if bg_pil is None:
+        bg_pil = _render_procedural_cinema_plate(visual_prompt, width, height, seed=seed)
 
-
-def compose_character_into_scene(char_cutout_rgba, bg_pil, width, height, shot_type="Medium Shot", co_star_cutout_rgba=None):
-    """Crops and frames single or two-character conversation shots cleanly."""
-    bg = bg_pil.convert("RGBA").resize((width, height), Image.Resampling.LANCZOS)
+    bg = bg_pil.convert("RGBA").filter(ImageFilter.GaussianBlur(radius=1.2))
     if char_cutout_rgba is None:
         return bg.convert("RGB")
 
-    bg = bg.filter(ImageFilter.GaussianBlur(radius=1.5))
-
-    def _prep_char(cutout, crop_ratio, target_h_ratio):
+    def _prep_char(cutout, crop_ratio, target_h_ratio, max_w_ratio=0.72):
         cw, ch = cutout.size
         part = cutout.crop((0, 0, cw, max(32, int(ch * crop_ratio)))) if crop_ratio < 1.0 else cutout
         pw, ph = part.size
         th = int(height * target_h_ratio)
         ratio = th / max(1, ph)
         nw, nh = max(1, int(pw * ratio)), max(1, int(ph * ratio))
+        # Clamp width so character head/shoulders never overflow frame edges
+        max_w = int(width * max_w_ratio)
+        if nw > max_w:
+            scale_down = max_w / float(nw)
+            nw, nh = max_w, max(1, int(nh * scale_down))
         resized = part.resize((nw, nh), Image.Resampling.LANCZOS)
         alpha = resized.split()[3]
         shadow = Image.new("RGBA", (nw, nh), (0, 0, 0, 115))
-        shadow.putalpha(alpha.point(lambda p: int(p * 0.42)))
-        shadow = shadow.filter(ImageFilter.GaussianBlur(radius=10))
+        shadow.putalpha(alpha.point(lambda p: int(p * 0.40)))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(radius=8))
         return resized, shadow
 
     if shot_type == "Two-Shot" and co_star_cutout_rgba is not None:
-        lead_img, lead_sh = _prep_char(char_cutout_rgba, 0.72, 0.74)
-        co_img, co_sh = _prep_char(co_star_cutout_rgba, 0.72, 0.72)
+        lead_img, lead_sh = _prep_char(char_cutout_rgba, 0.72, 0.68, max_w_ratio=0.46)
+        co_img, co_sh = _prep_char(co_star_cutout_rgba, 0.72, 0.66, max_w_ratio=0.46)
 
-        # Place active speaker on left-center and listener on right-center
-        lx = max(0, int(width * 0.28) - lead_img.width // 2)
+        lx = max(8, int(width * 0.27) - lead_img.width // 2)
         ly = height - lead_img.height
-        rx = min(width - co_img.width, int(width * 0.72) - co_img.width // 2)
+        rx = min(width - co_img.width - 8, int(width * 0.73) - co_img.width // 2)
         ry = height - co_img.height
 
         bg.paste(co_sh, (rx + 6, ry + 8), co_sh)
@@ -144,15 +148,15 @@ def compose_character_into_scene(char_cutout_rgba, bg_pil, width, height, shot_t
         return bg.convert("RGB")
 
     if "Close" in shot_type:
-        char_resized, shadow = _prep_char(char_cutout_rgba, 0.46, 0.78)
-    elif "Medium" in shot_type or "Shoulder" in shot_type:
-        char_resized, shadow = _prep_char(char_cutout_rgba, 0.68, 0.82)
+        # Clean chest-and-head portrait with generous headroom (never zoomed into eyes)
+        char_resized, shadow = _prep_char(char_cutout_rgba, 0.56, 0.70, max_w_ratio=0.68)
+    elif "Medium" in shot_type:
+        char_resized, shadow = _prep_char(char_cutout_rgba, 0.72, 0.74, max_w_ratio=0.68)
     else:
-        char_resized, shadow = _prep_char(char_cutout_rgba, 1.0, 0.68)
+        char_resized, shadow = _prep_char(char_cutout_rgba, 1.0, 0.66, max_w_ratio=0.65)
 
     x_pos = (width - char_resized.width) // 2
     y_pos = height - char_resized.height
-    bg.paste(shadow, (x_pos + 8, y_pos + 10), shadow)
+    bg.paste(shadow, (x_pos + 6, y_pos + 8), shadow)
     bg.paste(char_resized, (x_pos, y_pos), char_resized)
     return bg.convert("RGB")
-
