@@ -110,7 +110,6 @@ def build_shot_clip(pil_img, text, is_narrator, wav_path, settings, move="zoom_i
         speak_energy = voice_env[frame_idx] if voice_env else 0.0
         acted = rig.render_animated_character(t, speak_energy, is_narrator=is_narrator)
 
-        # Camera choreography: Zoom In, Zoom Out, or Directional Pan
         s = 1.0 + 0.12 * p if move in ("zoom_in", "pan_left", "pan_right") else 1.12 - 0.12 * p
         cw, ch = int(w / s), int(h / s)
         max_x, max_y = max(0, w - cw), max(0, h - ch)
@@ -134,7 +133,6 @@ def build_shot_clip(pil_img, text, is_narrator, wav_path, settings, move="zoom_i
 
 
 def _match_character_asset(speaker_name, character_assets):
-    """Matches the script's speaker name to the closest uploaded natural character picture."""
     if not character_assets:
         return None, None
     target = (speaker_name or "").strip().lower()
@@ -156,7 +154,6 @@ def render_episode_video(bp, ep_data, character_assets, settings, status_cb):
         master = None
         cursor = 0.0
         try:
-            # 1. Isolate uploaded natural character photos once before rendering shots
             cutouts = {}
             for cname, cdata in character_assets.items():
                 status_cb(f"✂️ Preparing natural character cutout: **{cname}**...")
@@ -168,35 +165,38 @@ def render_episode_video(bp, ep_data, character_assets, settings, status_cb):
                 speaker = sc.get("character_name") or sc.get("speaker_role", "Narrator")
                 matched_name, matched_asset = _match_character_asset(speaker, character_assets)
 
-                # If no exact match and shot is not explicitly Narrator-only, cast the lead uploaded character
                 if matched_asset is None and "narrator" not in speaker.lower() and character_assets:
                     matched_name = next(iter(character_assets.keys()))
                     matched_asset = character_assets[matched_name]
 
                 role = matched_asset["role"] if matched_asset else sc.get("speaker_role", "Narrator (Deep Male)")
                 char_cutout = cutouts.get(matched_name) if matched_name else None
+                co_star_cutout = next((v for k, v in cutouts.items() if k != matched_name), None)
                 is_narrator = (char_cutout is None) or ("narrator" in speaker.lower() and matched_name is None)
 
+                shot_type = sc.get("shot_type", "Medium Shot")
                 status_cb(
-                    f"🎥 Shot {sn}/{len(scenes)} ({sc.get('shot_type', 'Medium Shot')}) — "
+                    f"🎥 Shot {sn}/{len(scenes)} ({shot_type}) — "
                     f"Filming **{matched_name or 'Narrator'}** in *{sc.get('location_time', 'Scene')}*..."
                 )
 
-                # 2. Generate the scene environment plate according to the script's videography prompt
                 bg_prompt = (
                     f"{sc.get('location_time', '')}. {sc.get('visual_prompt', '')}. "
                     f"{sc.get('living_background', '')}. Empty scenic background, {style_desc}"
                 )
                 seed = 700 + (ep_data.get("episode_number", 1) * 30) + idx
-                bg_plate, bg_src = generate_free_scene_plate(bg_prompt, w, h, seed=seed)
+                bg_plate, _ = generate_free_scene_plate(bg_prompt, w, h, seed=seed)
 
-                # 3. Composite the natural character into the scene based on shot framing
                 composed_pil = compose_character_into_scene(
-                    char_cutout, bg_plate, w, h, shot_type=sc.get("shot_type", "Medium Shot")
+                    char_cutout,
+                    bg_plate,
+                    w,
+                    h,
+                    shot_type=shot_type,
+                    co_star_cutout_rgba=co_star_cutout,
                 )
-                previews.append((f"Shot {sn}: {matched_name or 'Scene'} ({sc.get('shot_type', 'Medium')})", composed_pil))
+                previews.append((f"Shot {sn}: {matched_name or 'Scene'} ({shot_type})", composed_pil))
 
-                # 4. Synthesize character voice & animate facial rig
                 wav_p = os.path.join(tmp, f"v_{sn}.wav")
                 synthesize_character_voice(sc["dialogue"], role, sc.get("pitch_shift", "neutral"), wav_p)
                 clip, aud = build_shot_clip(
@@ -238,18 +238,3 @@ def render_episode_video(bp, ep_data, character_assets, settings, status_cb):
 
 def merge_movie_chapters(chapter_bytes_list):
     with tempfile.TemporaryDirectory() as tmp:
-        list_txt = os.path.join(tmp, "chapters.txt")
-        with open(list_txt, "w", encoding="utf-8") as lf:
-            for idx, b_data in enumerate(chapter_bytes_list):
-                p = os.path.join(tmp, f"part_{idx}.mp4")
-                with open(p, "wb") as pf:
-                    pf.write(b_data)
-                lf.write(f"file '{p}'\n")
-        merged_mp4 = os.path.join(tmp, "full_feature_movie.mp4")
-        subprocess.run(
-            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_txt, "-c", "copy", merged_mp4],
-            capture_output=True,
-            check=True,
-        )
-        with open(merged_mp4, "rb") as f:
-            return f.read()
