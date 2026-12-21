@@ -1,5 +1,9 @@
+import time
+import urllib.parse
+from io import BytesIO
 import cv2
 import numpy as np
+import requests
 from PIL import Image, ImageDraw, ImageFilter
 
 def extract_character_cutout(pil_img):
@@ -33,97 +37,75 @@ def extract_character_cutout(pil_img):
     except Exception:
         return rgba
 
-def _paint_25d_environment(prompt_text, width, height, seed=42):
-    """Paints a multi-depth 2.5D illustrated/cinematic environment with buildings, windows & lighting."""
+def _fetch_real_scene_background(prompt_text, width, height, seed=42):
+    """Generates a detailed, realistic/illustrated background scene for each shot."""
+    clean_p = f"{prompt_text}. Detailed cinematic film scenery, empty background with NO people and NO faces, rich lighting, depth of field, high detail, no text."
+    encoded = urllib.parse.quote(clean_p[:850])
+
+    # 1. Pollinations Flux Image Generator (Free, Keyless)
+    for model_name in ("flux", "turbo"):
+        url = f"https://pollinations.ai{encoded}?width={width}&height={height}&seed={seed}&model={model_name}&nologo=true"
+        try:
+            resp = requests.get(url, timeout=35)
+            if resp.status_code == 200 and len(resp.content) > 8000:
+                img = Image.open(BytesIO(resp.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                if float(np.std(np.asarray(img))) > 14.0:
+                    return img
+        except Exception:
+            pass
+
+    # 2. AI Horde Free Community GPU Fallback
+    try:
+        headers = {"apikey": "0000000000", "Client-Agent": "AICinemaStudio:2.0:cloud"}
+        hw, hh = (512, 640) if height > width else (640, 512)
+        payload = {"prompt": clean_p[:850], "params": {"width": hw, "height": hh, "steps": 16, "n": 1}, "nsfw": False, "r2": True}
+        sub = requests.post("https://aihorde.net", json=payload, headers=headers, timeout=15)
+        if sub.status_code == 202:
+            job_id = sub.json()["id"]
+            for _ in range(14):
+                time.sleep(2.5)
+                chk = requests.get(f"https://aihorde.net{job_id}", headers=headers, timeout=15).json()
+                if chk.get("done"):
+                    res = requests.get(f"https://aihorde.net{job_id}", headers=headers, timeout=15).json()
+                    gens = res.get("generations", [])
+                    if gens and gens[0].get("img"):
+                        raw = requests.get(gens[0]["img"], timeout=20).content
+                        return Image.open(BytesIO(raw)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                    break
+    except Exception:
+        pass
+
+    return None
+
+def _paint_fallback_25d(prompt_text, width, height, seed=42):
     p = (prompt_text or "").lower()
     rng = np.random.default_rng(seed)
-
     if any(k in p for k in ("rain", "monsoon", "night", "dark", "storm", "street")):
-        sky_top = np.array([14, 24, 42], dtype=np.float32)
-        sky_bot = np.array([28, 44, 68], dtype=np.float32)
-        bldg_far = (18, 28, 46, 255)
-        bldg_near = (12, 18, 30, 255)
-        win_color = (255, 198, 92, 175)
-        ambient_tint = (190, 215, 245)
-        mode = "night_rain"
-    elif any(k in p for k in ("sunrise", "dawn", "morning", "golden", "terrace", "hopeful")):
-        sky_top = np.array([72, 96, 148], dtype=np.float32)
-        sky_bot = np.array([248, 164, 88], dtype=np.float32)
-        bldg_far = (86, 68, 94, 255)
-        bldg_near = (46, 36, 56, 255)
-        win_color = (255, 232, 150, 160)
-        ambient_tint = (255, 225, 185)
-        mode = "golden"
+        sky_top, sky_bot = np.array([16, 26, 46], dtype=np.float32), np.array([32, 52, 78], dtype=np.float32)
+        win_c = (255, 198, 92, 180)
+    elif any(k in p for k in ("sunrise", "dawn", "morning", "golden", "hopeful")):
+        sky_top, sky_bot = np.array([72, 96, 148], dtype=np.float32), np.array([248, 164, 88], dtype=np.float32)
+        win_c = (255, 232, 150, 160)
     else:
-        sky_top = np.array([56, 44, 42], dtype=np.float32)
-        sky_bot = np.array([128, 82, 48], dtype=np.float32)
-        bldg_far = (42, 32, 30, 255)
-        bldg_near = (28, 22, 22, 255)
-        win_color = (255, 210, 130, 140)
-        ambient_tint = (255, 235, 210)
-        mode = "indoor"
+        sky_top, sky_bot = np.array([58, 44, 42], dtype=np.float32), np.array([138, 88, 50], dtype=np.float32)
+        win_c = (255, 210, 130, 150)
 
     y_grad = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None, None]
-    grad = sky_top * (1.0 - y_grad) + sky_bot * y_grad
-    bg = Image.fromarray(np.broadcast_to(grad, (height, width, 3)).astype(np.uint8).copy(), "RGB")
+    bg = Image.fromarray(np.broadcast_to(sky_top * (1.0 - y_grad) + sky_bot * y_grad, (height, width, 3)).astype(np.uint8).copy(), "RGB")
     draw = ImageDraw.Draw(bg, "RGBA")
-
-    if mode in ("night_rain", "golden"):
-        x = 0
-        while x < width:
-            bw = int(rng.integers(int(width * 0.08), int(width * 0.18)))
-            bh = int(rng.integers(int(height * 0.25), int(height * 0.52)))
-            y0 = int(height * 0.76) - bh
-            draw.rectangle([(x, y0), (x + bw, int(height * 0.76))], fill=bldg_far)
-            x += bw - 4
-
-        x = 0
-        while x < width:
-            bw = int(rng.integers(int(width * 0.12), int(width * 0.24)))
-            bh = int(rng.integers(int(height * 0.18), int(height * 0.42)))
-            y0 = int(height * 0.78) - bh
-            draw.rectangle([(x, y0), (x + bw, int(height * 0.78))], fill=bldg_near)
-            for wy in range(y0 + 14, int(height * 0.74), 22):
-                for wx in range(x + 10, x + bw - 14, 18):
-                    if rng.random() > 0.42:
-                        draw.rectangle([(wx, wy), (wx + 8, wy + 12)], fill=win_color)
-            x += bw + 6
-    else:
-        for i in range(3):
-            wx0 = int(width * (0.10 + i * 0.30))
-            wx1 = wx0 + int(width * 0.22)
-            wy0 = int(height * 0.14)
-            wy1 = int(height * 0.62)
-            draw.rectangle([(wx0, wy0), (wx1, wy1)], fill=(255, 222, 165, 36), outline=(255, 240, 210, 65), width=3)
-            draw.line([((wx0 + wx1) // 2, wy0), ((wx0 + wx1) // 2, wy1)], fill=(40, 30, 28, 120), width=3)
-            draw.line([(wx0, (wy0 + wy1) // 2), (wx1, (wy0 + wy1) // 2)], fill=(40, 30, 28, 120), width=3)
-
-        lx, ly = width // 2, int(height * 0.12)
-        for r, a in ((180, 18), (110, 28), (55, 45)):
-            draw.ellipse([(lx - r, ly - r), (lx + r, ly + r)], fill=(255, 215, 130, a))
-
-    for _ in range(12):
-        cx = int(rng.integers(0, width))
-        cy = int(rng.integers(0, int(height * 0.70)))
-        rad = int(rng.integers(int(width * 0.03), int(width * 0.12)))
-        draw.ellipse([(cx - rad, cy - rad), (cx + rad, cy + rad)], fill=(win_color[0], win_color[1], win_color[2], 24))
-
-    if mode == "night_rain":
-        for _ in range(110):
-            rx = int(rng.integers(0, width))
-            ry = int(rng.integers(0, int(height * 0.78)))
-            rlen = int(rng.integers(20, 44))
-            draw.line([(rx, ry), (rx - 7, ry + rlen)], fill=(195, 225, 255, 65), width=1)
-
-    horizon_y = int(height * 0.76)
-    draw.rectangle([(0, horizon_y), (width, height)], fill=(12, 15, 22, 175))
-    return bg.filter(ImageFilter.GaussianBlur(radius=1.6)), ambient_tint
-
-def _tint_character_to_scene(char_rgba, ambient_tint):
-    arr = np.asarray(char_rgba).astype(np.float32)
-    tint = np.array(ambient_tint, dtype=np.float32) / 255.0
-    arr[:, :, :3] = arr[:, :, :3] * (0.88 + 0.12 * tint)
-    return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGBA")
+    x = 0
+    while x < width:
+        bw = int(rng.integers(int(width * 0.12), int(width * 0.24)))
+        bh = int(rng.integers(int(height * 0.20), int(height * 0.45)))
+        y0 = int(height * 0.78) - bh
+        draw.rectangle([(x, y0), (x + bw, int(height * 0.78))], fill=(14, 20, 32, 255))
+        for wy in range(y0 + 14, int(height * 0.74), 22):
+            for wx in range(x + 10, x + bw - 14, 18):
+                if rng.random() > 0.42:
+                    draw.rectangle([(wx, wy), (wx + 8, wy + 12)], fill=win_c)
+        x += bw + 6
+    draw.rectangle([(0, int(height * 0.76)), (width, height)], fill=(12, 15, 22, 185))
+    return bg.filter(ImageFilter.GaussianBlur(radius=1.4))
 
 def build_scene_layers(
     visual_prompt,
@@ -137,18 +119,20 @@ def build_scene_layers(
 ):
     if custom_bg_pil is not None:
         bg_pil = custom_bg_pil.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-        ambient_tint = (245, 240, 235)
     else:
-        bg_pil, ambient_tint = _paint_25d_environment(visual_prompt, width, height, seed=seed)
+        bg_pil = _fetch_real_scene_background(visual_prompt, width, height, seed=seed)
+        if bg_pil is None:
+            bg_pil = _paint_fallback_25d(visual_prompt, width, height, seed=seed)
 
+    # Slight lens depth blur so foreground real characters stand out naturally
+    bg_pil = bg_pil.filter(ImageFilter.GaussianBlur(radius=1.0))
     fg_canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     if char_cutout_rgba is None:
         return bg_pil, fg_canvas
 
-    def _prep_char(cutout, crop_ratio, target_h_ratio, max_w_ratio=0.68):
-        tinted = _tint_character_to_scene(cutout, ambient_tint)
-        cw, ch = tinted.size
-        part = tinted.crop((0, 0, cw, max(32, int(ch * crop_ratio)))) if crop_ratio < 1.0 else tinted
+    def _prep_char(cutout, crop_ratio, target_h_ratio, max_w_ratio=0.66):
+        cw, ch = cutout.size
+        part = cutout.crop((0, 0, cw, max(32, int(ch * crop_ratio)))) if crop_ratio < 1.0 else cutout
         pw, ph = part.size
         th = int(height * target_h_ratio)
         ratio = th / max(1, ph)
@@ -159,9 +143,9 @@ def build_scene_layers(
             nw, nh = max_w, max(1, int(nh * s))
         resized = part.resize((nw, nh), Image.Resampling.LANCZOS)
         alpha = resized.split()[3]
-        shadow = Image.new("RGBA", (nw, nh), (0, 0, 0, 120))
-        shadow.putalpha(alpha.point(lambda p: int(p * 0.42)))
-        shadow = shadow.filter(ImageFilter.GaussianBlur(radius=8))
+        shadow = Image.new("RGBA", (nw, nh), (0, 0, 0, 125))
+        shadow.putalpha(alpha.point(lambda p: int(p * 0.45)))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(radius=9))
         return resized, shadow
 
     if shot_type == "Two-Shot" and co_star_cutout_rgba is not None:
