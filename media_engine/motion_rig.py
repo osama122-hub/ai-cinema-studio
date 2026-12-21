@@ -3,9 +3,7 @@ import numpy as np
 
 class ParallaxActorRig:
     """
-    2.5D Parallax Camera + Facial Mesh Rig.
-    Moves background at 0.45x camera speed and foreground actor at 1.0x speed
-    while warping lip/eyelid pixels smoothly without drawing artificial shapes.
+    2.5D Parallax Camera + Expressive Facial & Body Acting Rig.
     """
 
     def __init__(self, bg_rgb_arr, fg_rgba_arr):
@@ -57,7 +55,7 @@ class ParallaxActorRig:
 
         nx = (xx - pw * 0.5) / max(1.0, pw * 0.5)
         ny = (yy - ph * 0.5) / max(1.0, ph * 0.5)
-        weight = np.exp(-2.8 * (nx * nx + ny * ny))
+        weight = np.exp(-2.6 * (nx * nx + ny * ny))
 
         map_y = np.clip(yy - shift_y * weight, 0, ph - 1)
         warped = cv2.remap(patch, xx, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
@@ -76,7 +74,8 @@ class ParallaxActorRig:
         return cv2.resize(cropped, (self.w, self.h), interpolation=cv2.INTER_LINEAR)
 
     def render_frame(self, t, progress, speak_energy, move="zoom_in", is_narrator=False):
-        bg_scale = (1.0 + 0.04 * progress) if move in ("zoom_in", "pan_left", "pan_right") else (1.04 - 0.04 * progress)
+        # 1. Background 2.5D parallax
+        bg_scale = (1.0 + 0.05 * progress) if move in ("zoom_in", "pan_left", "pan_right") else (1.05 - 0.05 * progress)
         bg_frame = self._zoom_pan_layer(self.bg, bg_scale, progress, move)
 
         if not self.has_actor:
@@ -85,9 +84,9 @@ class ParallaxActorRig:
         fg_rgb = self.fg_rgb.copy()
         fg_alpha = self.fg_alpha.copy()
 
-        blink_cycle = t % 3.4
-        blink = np.sin(((blink_cycle - 3.05) / 0.14) * np.pi) if 3.05 <= blink_cycle <= 3.19 else 0.0
-        mouth_open = 0.0 if is_narrator else min(1.0, speak_energy * 2.8)
+        blink_cycle = t % 3.2
+        blink = np.sin(((blink_cycle - 2.90) / 0.14) * np.pi) if 2.90 <= blink_cycle <= 3.04 else 0.0
+        mouth_open = 0.0 if is_narrator else min(1.0, speak_energy * 3.4)
 
         if self.landmarks is not None:
             pts = self.landmarks
@@ -96,28 +95,35 @@ class ParallaxActorRig:
             face_w = max(16, int(np.linalg.norm(pts[234] - pts[454])))
             if blink > 0.05:
                 for eye_idx in (159, 386):
-                    self._warp_patch_y(fg_rgb, pts[eye_idx][0], pts[eye_idx][1], int(face_w * 0.11), int(face_h * 0.06), blink * face_h * 0.035)
-            if mouth_open > 0.05:
+                    self._warp_patch_y(fg_rgb, pts[eye_idx][0], pts[eye_idx][1], int(face_w * 0.12), int(face_h * 0.07), blink * face_h * 0.042)
+            if mouth_open > 0.04:
                 mx, my = int((lip_top[0] + lip_bot[0]) // 2), int(lip_bot[1])
-                self._warp_patch_y(fg_rgb, mx, my + int(face_h * 0.03), int(face_w * 0.24), int(face_h * 0.15), mouth_open * face_h * 0.065)
+                self._warp_patch_y(fg_rgb, mx, my + int(face_h * 0.03), int(face_w * 0.26), int(face_h * 0.16), mouth_open * face_h * 0.085)
             pivot = (int(pts[1][0]), int(pts[1][1]))
         elif self.face_box is not None:
             fx, fy, fw, fh = self.face_box
             if blink > 0.05:
                 for rx_r in (0.33, 0.67):
-                    self._warp_patch_y(fg_rgb, int(fx + fw * rx_r), int(fy + fh * 0.36), int(fw * 0.12), int(fh * 0.07), blink * fh * 0.04)
-            if mouth_open > 0.05:
-                self._warp_patch_y(fg_rgb, int(fx + fw * 0.50), int(fy + fh * 0.78), int(fw * 0.22), int(fh * 0.14), mouth_open * fh * 0.070)
+                    self._warp_patch_y(fg_rgb, int(fx + fw * rx_r), int(fy + fh * 0.36), int(fw * 0.12), int(fh * 0.07), blink * fh * 0.045)
+            if mouth_open > 0.04:
+                self._warp_patch_y(fg_rgb, int(fx + fw * 0.50), int(fy + fh * 0.78), int(fw * 0.24), int(fh * 0.15), mouth_open * fh * 0.090)
             pivot = (fx + fw // 2, fy + fh // 2)
         else:
-            pivot = (self.w // 2, int(self.h * 0.40))
+            pivot = (self.w // 2, int(self.h * 0.42))
 
-        tilt = (speak_energy * 0.95 * np.sin(2 * np.pi * 2.1 * t)) + (0.25 * np.sin(2 * np.pi * 0.35 * t))
-        rot_mat = cv2.getRotationMatrix2D(pivot, tilt, 1.008)
+        # Expressive conversational tilt + subtle vertical speech nod + breathing scale
+        tilt = (speak_energy * 1.8 * np.sin(2 * np.pi * 2.2 * t)) + (0.45 * np.sin(2 * np.pi * 0.4 * t))
+        nod_y = (speak_energy * 4.5 * np.sin(2 * np.pi * 3.1 * t)) + (2.0 * np.sin(2 * np.pi * 0.45 * t))
+        breath_scale = 1.015 + 0.006 * np.sin(2 * np.pi * 0.45 * t)
+
+        rot_mat = cv2.getRotationMatrix2D(pivot, tilt, breath_scale)
+        rot_mat[1, 2] += nod_y
+
         fg_rgb = cv2.warpAffine(fg_rgb, rot_mat, (self.w, self.h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
         fg_alpha = cv2.warpAffine(fg_alpha, rot_mat, (self.w, self.h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
 
-        fg_scale = (1.0 + 0.09 * progress) if move in ("zoom_in", "pan_left", "pan_right") else (1.09 - 0.09 * progress)
+        # Foreground 2.5D parallax (16% dynamic cinema camera zoom/pan)
+        fg_scale = (1.0 + 0.16 * progress) if move in ("zoom_in", "pan_left", "pan_right") else (1.16 - 0.16 * progress)
         fg_rgb = self._zoom_pan_layer(fg_rgb, fg_scale, progress, move)
         fg_alpha = self._zoom_pan_layer(fg_alpha, fg_scale, progress, move)[:, :, None]
 
