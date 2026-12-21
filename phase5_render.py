@@ -38,7 +38,7 @@ def _grade_arr(arr_rgb, lut_name, grain_amt):
     return ImageEnhance.Contrast(Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))).enhance(contrast)
 
 
-def _extract_audio_envelope(wav_path, fps=24):
+def _extract_audio_envelope(wav_path, fps=16):
     sr, data = wavfile.read(wav_path)
     mono = data.mean(axis=1) if data.ndim > 1 else data.astype(np.float32)
     mono = np.abs(mono) / (np.max(np.abs(mono)) + 1e-6)
@@ -59,7 +59,7 @@ def _draw_clean_captions(pil_img, text, active_word_idx, cap_style):
         draw.rectangle([(0, 0), (w, bar)], fill=(0, 0, 0, 255))
         draw.rectangle([(0, h - bar), (w, h)], fill=(0, 0, 0, 255))
 
-    font = _load_font(max(24, int(w * 0.042)))
+    font = _load_font(max(22, int(w * 0.042)))
     max_w = w - int(w * 0.14)
     words = text.split()
     lines, cur = [], []
@@ -93,20 +93,21 @@ def _draw_clean_captions(pil_img, text, active_word_idx, cap_style):
     return np.asarray(img)
 
 
-def build_shot_clip(pil_img, text, is_narrator, wav_path, settings, move="zoom_in", hold=0.6):
+def build_shot_clip(pil_img, text, is_narrator, wav_path, settings, move="zoom_in", hold=0.5):
+    fps = 16
     aud = AudioFileClip(wav_path)
     speech_dur = max(1.0, aud.duration)
-    dur = max(3.2, speech_dur + float(hold))
+    dur = max(2.8, speech_dur + float(hold))
     w, h = settings["size"]
     words = text.split()
 
     base_arr = np.asarray(_grade_arr(np.asarray(pil_img), settings["lut"], settings["grain"]))
-    voice_env = _extract_audio_envelope(wav_path, fps=24)
+    voice_env = _extract_audio_envelope(wav_path, fps=fps)
     rig = CharacterRigAnimator(base_arr)
 
     def anim_frame(t):
         p = min(1.0, max(0.0, t / dur))
-        frame_idx = min(len(voice_env) - 1, int(t * 24))
+        frame_idx = min(len(voice_env) - 1, int(t * fps))
         speak_energy = voice_env[frame_idx] if voice_env else 0.0
         acted = rig.render_animated_character(t, speak_energy, is_narrator=is_narrator)
 
@@ -206,7 +207,7 @@ def render_episode_video(bp, ep_data, character_assets, settings, status_cb):
                     wav_p,
                     settings,
                     sc.get("camera_move", "zoom_in"),
-                    sc.get("hold_seconds", 0.6),
+                    sc.get("hold_seconds", 0.5),
                 )
                 clips.append(clip)
                 auds.append(aud)
@@ -224,7 +225,7 @@ def render_episode_video(bp, ep_data, character_assets, settings, status_cb):
 
             status_cb("🎞️ Exporting Final HD MP4 Chapter...")
             out_mp4 = os.path.join(tmp, "ep.mp4")
-            master.write_videofile(out_mp4, fps=24, codec="libx264", preset="ultrafast", audio_codec="aac", logger=None)
+            master.write_videofile(out_mp4, fps=16, codec="libx264", preset="ultrafast", audio_codec="aac", logger=None)
             with open(out_mp4, "rb") as f:
                 return f.read(), float(master.duration), previews
         finally:
@@ -237,4 +238,3 @@ def render_episode_video(bp, ep_data, character_assets, settings, status_cb):
 
 
 def merge_movie_chapters(chapter_bytes_list):
-    with tempfile.TemporaryDirectory() as tmp:
