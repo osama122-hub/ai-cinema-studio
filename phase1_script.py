@@ -19,7 +19,6 @@ def _extract_json(text):
 
 
 def _call_free_llm(prompt, is_json=False, temp=0.75):
-    """Calls keyless OpenAI-compatible Pollinations endpoint with full /openai route."""
     url = "https://pollinations.ai"
     payload = {
         "model": "openai",
@@ -54,23 +53,16 @@ def _call_free_llm(prompt, is_json=False, temp=0.75):
 
 
 def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_char_names):
-    """
-    100% deterministic zero-dependency fallback script & videography builder.
-    Extracts dialogue & narrative beats directly from the user's story so production never stalls.
-    """
     chars = [c.strip() for c in (uploaded_char_names or []) if c.strip()] or ["Narrator"]
     text = (short_idea or "").strip()
 
-    # Split story into sentences while preserving quoted dialogue
     raw_beats = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
     if not raw_beats:
         raw_beats = [text]
 
-    # Expand or group beats to match requested num_shots
     while len(raw_beats) < num_shots:
         raw_beats.append(raw_beats[-1])
     if len(raw_beats) > num_shots:
-        # Merge extra sentences cleanly into num_shots chunks
         chunk_size = len(raw_beats) / float(num_shots)
         grouped = []
         for i in range(num_shots):
@@ -85,7 +77,6 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
 
     scenes = []
     for idx, beat in enumerate(raw_beats, start=1):
-        # Detect which uploaded character is mentioned or speaking in this beat
         speaker = "Narrator"
         for cname in chars:
             if re.search(rf"\b{re.escape(cname)}\b", beat, flags=re.IGNORECASE):
@@ -94,7 +85,6 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
         if speaker == "Narrator" and '"' in beat and chars:
             speaker = chars[(idx - 1) % len(chars)]
 
-        # Extract quoted speech if present, otherwise use narrative line
         quote_m = re.search(r'"([^"]+)"', beat)
         spoken_line = quote_m.group(1).strip() if quote_m else beat
         visual_desc = re.sub(r'"[^"]+"', "", beat).strip() or beat
@@ -142,7 +132,6 @@ def research_and_build_short_film(short_idea, style_desc, genre_desc, num_shots,
         cast_hint = f"\nMANDATORY CAST (Use these exact character names as the lead characters): {', '.join(uploaded_char_names)}"
 
     try:
-        # PASS 1: Deep Story Research & 4-Act Narrative Expansion
         if progress_cb:
             progress_cb("🔍 **Pass 1/3 — Detailed Story Expansion:** Building a 4-Act emotional screenplay from your short story...")
         pass1_prompt = f"""
@@ -160,7 +149,6 @@ Write the scene-by-scene narrative treatment.
 """
         draft_story = _call_free_llm(pass1_prompt, is_json=False, temp=0.8)
 
-        # PASS 2: Script Doctor & Cinematography Audit
         if progress_cb:
             progress_cb("🧐 **Pass 2/3 — Script Doctor & Videography Audit:** Refining dialogue acting cues, camera angles & continuity...")
         pass2_prompt = f"""
@@ -176,7 +164,6 @@ Output the polished shooting script.
 """
         reviewed_script = _call_free_llm(pass2_prompt, is_json=False, temp=0.7)
 
-        # PASS 3: Final Shot Blueprint JSON
         if progress_cb:
             progress_cb("🎬 **Pass 3/3 — Videography Shot Blueprint:** Locking camera choreography, character casting & audio timing...")
         roles = list(VOICE_CAST.keys())
@@ -229,6 +216,7 @@ Return ONLY valid JSON:
 
         ep = data["episodes"][0]
         ep["episode_number"] = 1
+        default_char = uploaded_char_names[0] if uploaded_char_names else "Narrator"
         for idx, sc in enumerate(ep.get("scenes", []), start=1):
             sc["scene_number"] = idx
             if sc.get("speaker_role") not in VOICE_CAST:
@@ -237,3 +225,14 @@ Return ONLY valid JSON:
                 sc["camera_move"] = ("zoom_in", "zoom_out", "pan_left", "pan_right")[idx % 4]
             if sc.get("pitch_shift") not in PITCH_OPTIONS:
                 sc["pitch_shift"] = "neutral"
+            sc["hold_seconds"] = max(0.4, min(1.3, float(sc.get("hold_seconds", 0.6))))
+            sc["score_intensity"] = max(0.3, min(1.8, float(sc.get("score_intensity", 1.0))))
+            sc.setdefault("character_name", default_char)
+            sc.setdefault("vocal_cue", "[warm, natural]")
+            sc.setdefault("micro_expression", "Subtle expressive gaze")
+            sc.setdefault("living_background", "Gentle atmospheric motion")
+        return data
+    except Exception:
+        if progress_cb:
+            progress_cb("⚡ **Local Story-to-Screenplay Engine Active:** Structuring your story into 4-Act shots & camera angles...")
+        return _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_char_names)
