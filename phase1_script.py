@@ -58,20 +58,26 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
 
     if not chars:
         found = re.findall(r"\b([A-Z][a-z]{2,15})\b", text)
-        stop = {"The", "And", "But", "For", "With", "Without", "After", "Before", "Looks", "Good", "Because", "Islamabad", "Tuesday", "Karachi", "Sector", "Inside"}
+        stop = {"The", "And", "But", "For", "With", "Without", "After", "Before", "Looks", "Good", "Because", "Islamabad", "Tuesday", "Karachi", "Sector", "Inside", "Slowly", "Taking"}
         seen = []
         for w in found:
             if w not in stop and w not in seen:
                 seen.append(w)
         chars = seen[:4] if seen else ["Narrator"]
 
-    # Split cleanly into individual sentences so captions stay short and readable
-    raw_beats = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+    # Split first by newlines, then by sentence boundaries so each shot stays short and punchy
+    raw_beats = []
+    for para in text.splitlines():
+        para = para.strip()
+        if not para:
+            continue
+        sents = [s.strip() for s in re.split(r'(?<=[.!?])\s+(?=[A-Z"])', para) if s.strip()]
+        raw_beats.extend(sents or [para])
+
     if not raw_beats:
         raw_beats = [text]
 
-    # Cap at 12 shots max, using actual sentences rather than merging huge paragraphs
-    raw_beats = raw_beats[:max(num_shots, 8)]
+    raw_beats = raw_beats[:max(num_shots, 10)]
 
     acts = ["Act 1: Hook", "Act 2: Rising Conflict", "Act 3: Turning Point", "Act 4: Resolution"]
     shots = ["Wide Establishing", "Medium Shot", "Close-Up", "Over-the-Shoulder"]
@@ -81,33 +87,40 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
     for idx, beat in enumerate(raw_beats, start=1):
         speaker = "Narrator"
         lower_b = beat.lower()
+        quote_m = re.search(r'"([^"]+)"', beat)
+        spoken_line = quote_m.group(1).strip() if quote_m else beat
+        narrative_outside = re.sub(r'"[^"]+"', "", beat).strip()
 
-        # Check explicit dialogue attribution ("... she said" / "... he said" / character name)
-        if '"' in beat:
-            if "she said" in lower_b or "her " in lower_b:
+        if quote_m:
+            # 1. Check dialogue tag outside quotes ("she said" / "Ayesha said" / "Tariq grinned")
+            if "she said" in narrative_outside.lower() or "her " in narrative_outside.lower():
                 speaker = chars[1] if len(chars) > 1 else chars[0]
-            elif "he said" in lower_b or "his " in lower_b:
+            elif "he said" in narrative_outside.lower() or "his " in narrative_outside.lower():
                 speaker = chars[0]
             else:
                 for cname in chars:
-                    if re.search(rf"\b{re.escape(cname)}\b", beat, flags=re.IGNORECASE):
+                    if re.search(rf"\b{re.escape(cname)}\b", narrative_outside, flags=re.IGNORECASE):
                         speaker = cname
                         break
-                if speaker == "Narrator":
-                    speaker = chars[(idx - 1) % len(chars)]
+
+            # 2. If a character is addressed INSIDE the quote (", Tariq."), the OTHER character is speaking
+            if speaker == "Narrator" and len(chars) > 1:
+                for c_idx, cname in enumerate(chars):
+                    if re.search(rf",\s*{re.escape(cname)}[.!?]?", spoken_line, flags=re.IGNORECASE):
+                        speaker = chars[(c_idx + 1) % len(chars)]
+                        break
+
+            if speaker == "Narrator":
+                speaker = chars[(idx - 1) % len(chars)]
         else:
             for cname in chars:
                 if re.search(rf"\b{re.escape(cname)}\b", beat, flags=re.IGNORECASE):
                     speaker = cname
                     break
 
-        quote_m = re.search(r'"([^"]+)"', beat)
-        spoken_line = quote_m.group(1).strip() if quote_m else beat
-        visual_desc = re.sub(r'"[^"]+"', "", beat).strip() or beat
-
         act_label = acts[min(3, int(((idx - 1) / max(1, len(raw_beats))) * 4))]
         role = "Narrator (Deep Male)" if speaker == "Narrator" else "Young Man / Hero"
-        shot_type = "Close-Up" if '"' in beat else shots[(idx - 1) % len(shots)]
+        shot_type = "Close-Up" if quote_m else shots[(idx - 1) % len(shots)]
 
         scenes.append({
             "scene_number": idx,
@@ -124,7 +137,7 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
             "score_intensity": 1.0,
             "micro_expression": "Expressive eye contact and natural pause",
             "living_background": "Warm amber rain reflections and drifting dust",
-            "visual_prompt": f"{visual_desc}, {style_desc}",
+            "visual_prompt": f"{narrative_outside or spoken_line}, {style_desc}",
         })
 
     return {
@@ -141,6 +154,7 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
             }
         ],
     }
+
 def research_and_build_short_film(short_idea, style_desc, genre_desc, num_shots, uploaded_char_names=None, progress_cb=None):
     cast_hint = ""
     if uploaded_char_names:
