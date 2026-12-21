@@ -238,3 +238,19 @@ def render_episode_video(bp, ep_data, character_assets, settings, status_cb):
 
 
 def merge_movie_chapters(chapter_bytes_list):
+    with tempfile.TemporaryDirectory() as tmp:
+        list_txt = os.path.join(tmp, "chapters.txt")
+        with open(list_txt, "w", encoding="utf-8") as lf:
+            for idx, b_data in enumerate(chapter_bytes_list):
+                p = os.path.join(tmp, f"part_{idx}.mp4")
+                with open(p, "wb") as pf:
+                    pf.write(b_data)
+                lf.write(f"file '{p}'\n")
+        merged_mp4 = os.path.join(tmp, "full_feature_movie.mp4")
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_txt, "-c", "copy", merged_mp4],
+            capture_output=True,
+            check=True,
+        )
+        with open(merged_mp4, "rb") as f:
+            return f.read()
