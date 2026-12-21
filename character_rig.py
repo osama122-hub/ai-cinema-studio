@@ -3,7 +3,7 @@ import numpy as np
 
 
 class CharacterRigAnimator:
-    """CPU facial lip-sync, eye-blink, and head-motion animator with safe fallback (zero floating ovals)."""
+    """Real-time facial lip-sync, eye-blink, and head-motion animator using pure pixel-mesh warping."""
 
     def __init__(self, base_rgb_arr):
         self.base = base_rgb_arr.copy()
@@ -33,9 +33,11 @@ class CharacterRigAnimator:
         for cascade in ("haarcascade_frontalface_default.xml", "haarcascade_frontalface_alt2.xml"):
             clf = cv2.CascadeClassifier(cv2.data.haarcascades + cascade)
             if not clf.empty():
-                faces = clf.detectMultiScale(gray, scaleFactor=1.08, minNeighbors=3, minSize=(28, 28))
-                if len(faces) > 0:
-                    return tuple(int(v) for v in max(faces, key=lambda b: b[2] * b[3]))
+                faces = clf.detectMultiScale(gray, scaleFactor=1.08, minNeighbors=4, minSize=(36, 36))
+                # Only accept faces in the upper 60% of the frame so background shapes are ignored
+                valid = [f for f in faces if f[1] < int(self.h * 0.60)]
+                if valid:
+                    return tuple(int(v) for v in max(valid, key=lambda b: b[2] * b[3]))
         return None
 
     def _warp_region_vertical(self, frame, cx, cy, rx, ry, shift_y):
@@ -60,7 +62,7 @@ class CharacterRigAnimator:
         frame = self.base.copy()
         blink_cycle = t % 3.4
         blink = np.sin(((blink_cycle - 3.05) / 0.14) * np.pi) if 3.05 <= blink_cycle <= 3.19 else 0.0
-        mouth_open = 0.0 if is_narrator else min(1.0, speak_energy * 2.6)
+        mouth_open = 0.0 if is_narrator else min(1.0, speak_energy * 2.8)
 
         if self.landmarks is not None:
             pts = self.landmarks
@@ -71,15 +73,12 @@ class CharacterRigAnimator:
             if blink > 0.05:
                 for eye_idx in (159, 386):
                     ex, ey = pts[eye_idx]
-                    self._warp_region_vertical(frame, ex, ey, int(face_w * 0.11), int(face_h * 0.06), blink * face_h * 0.032)
+                    self._warp_region_vertical(frame, ex, ey, int(face_w * 0.11), int(face_h * 0.06), blink * face_h * 0.035)
 
-            if mouth_open > 0.06:
+            if mouth_open > 0.05:
                 mx, my = int((lip_top[0] + lip_bot[0]) // 2), int(lip_bot[1])
-                jaw_drop = mouth_open * face_h * 0.055
-                self._warp_region_vertical(frame, mx, my + int(face_h * 0.04), int(face_w * 0.24), int(face_h * 0.14), jaw_drop)
-                cavity_h = max(1, int(jaw_drop * 0.50))
-                cavity_w = max(3, int(face_w * 0.10))
-                cv2.ellipse(frame, (mx, int(lip_top[1]) + cavity_h), (cavity_w, cavity_h), 0, 0, 360, (28, 16, 18), -1)
+                jaw_drop = mouth_open * face_h * 0.065
+                self._warp_region_vertical(frame, mx, my + int(face_h * 0.03), int(face_w * 0.24), int(face_h * 0.15), jaw_drop)
 
             center = (int(pts[1][0]), int(pts[1][1]))
         elif self.face_box is not None:
@@ -87,14 +86,12 @@ class CharacterRigAnimator:
             if blink > 0.05:
                 for rx_ratio in (0.33, 0.67):
                     self._warp_region_vertical(frame, int(fx + fw * rx_ratio), int(fy + fh * 0.36), int(fw * 0.12), int(fh * 0.07), blink * fh * 0.04)
-            if mouth_open > 0.06:
+            if mouth_open > 0.05:
                 mx, my = int(fx + fw * 0.50), int(fy + fh * 0.76)
-                drop = mouth_open * fh * 0.060
-                self._warp_region_vertical(frame, mx, my, int(fw * 0.20), int(fh * 0.12), drop)
-                cv2.ellipse(frame, (mx, my), (max(3, int(fw * 0.09)), max(1, int(drop * 0.50))), 0, 0, 360, (28, 16, 18), -1)
+                drop = mouth_open * fh * 0.070
+                self._warp_region_vertical(frame, mx, my + int(fh * 0.03), int(fw * 0.22), int(fh * 0.14), drop)
             center = (fx + fw // 2, fy + fh // 2)
         else:
-            # If face is too small in a wide shot, never draw an artificial oval—use subtle breathing & head-bob only
             center = (self.w // 2, int(self.h * 0.35))
 
         tilt_angle = (speak_energy * 1.1 * np.sin(2 * np.pi * 2.1 * t)) + (0.30 * np.sin(2 * np.pi * 0.35 * t))
