@@ -190,3 +190,58 @@ if "bp" in st.session_state:
         with v_cols[len(cast_names) % len(v_cols)]:
             voice_map["Narrator"] = st.selectbox("Voice for Narrator", list(VOICE_CAST.keys()), index=0, key="vmap_narr")
 
+  if st.button("🎙️ Generate All Character Voice Tracks", type="primary", use_container_width=True):
+            with st.status("Synthesizing character voices...", expanded=True) as st3:
+                saved_aud = {}
+                with tempfile.TemporaryDirectory() as tmp:
+                    for sc in scenes:
+                        sn = sc["scene_number"]
+                        spk = sc["character_name"]
+                        role = voice_map.get(spk, voice_map["Narrator"])
+                        st.write(f"🔊 Synthesizing **Shot {sn}/{len(scenes)}** ({spk} -> {role})...")
+                        wav_path = os.path.join(tmp, f"s_{sn}.wav")
+                        synthesize_character_voice(sc["dialogue"], role, "neutral", wav_path)
+                        with open(wav_path, "rb") as af:
+                            saved_aud[sn] = af.read()
+                st.session_state["saved_audio"] = saved_aud
+                st3.update(label=f"✅ All {len(saved_aud)} Voice Tracks Ready!", state="complete", expanded=False)
+
+        if st.session_state.get("saved_audio"):
+            with st.expander("🎧 Preview Generated Voice Tracks", expanded=False):
+                for sc in scenes:
+                    sn = sc["scene_number"]
+                    if sn in st.session_state["saved_audio"]:
+                        st.markdown(f"**Shot {sn} ({sc['character_name']}):** *{sc['dialogue']}*")
+                        st.audio(st.session_state["saved_audio"][sn], format="audio/wav")
+
+    if len(st.session_state.get("saved_audio", {})) == len(scenes):
+        st.divider()
+        st.header("4️⃣ Stage 4: Complete 2D Animated Video Production")
+
+        if st.button("🎬 Produce Complete 2D Animated Video (.MP4)", type="primary", use_container_width=True):
+            settings = {
+                "size": size,
+                "lut": lut_label,
+                "grain": film_grain,
+                "captions": caption_style,
+                "mood": music_mood,
+                "foley": foley_type,
+                "vol": music_volume,
+            }
+            with st.status("Animating mouth shapes, blinks, hand gestures & rendering MP4...", expanded=True) as st4:
+                mp4_bytes, total_dur = render_timeline_to_mp4(
+                    scenes,
+                    st.session_state["saved_scene_data"],
+                    st.session_state["saved_audio"],
+                    settings,
+                    st.write,
+                )
+                st.session_state["final_video"] = {"bytes": mp4_bytes, "duration": total_dur}
+                st4.update(label=f"✅ 2D Animated Video Produced ({total_dur:.1f}s)!", state="complete", expanded=False)
+
+        if "final_video" in st.session_state:
+            fv = st.session_state["final_video"]
+            st.success(f"🎉 Complete 2D Animated Story Ready! Total Runtime: **{fv['duration']:.1f} seconds**")
+            st.video(fv["bytes"])
+            clean_title = re.sub(r"[^a-zA-Z0-9_-]+", "_", bp.get("movie_title", "Animated_Story"))
+            st.download_button("⬇️ Download 2D Animated Movie (.MP4)", fv["bytes"], f"{clean_title}.mp4", "video/mp4", type="primary", use_container_width=True)
