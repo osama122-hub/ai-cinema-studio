@@ -179,3 +179,12 @@ with tab_merge:
         c1, c2 = st.columns(2)
         with c1:
             if st.button("🎬 Stitch All Chapters into Full Movie", type="primary", use_container_width=True):
+                st.session_state["merged_movie"] = merge_movie_chapters([c["bytes"] for c in chapters])
+        with c2:
+            if st.button("🗑️ Clear Queue", use_container_width=True):
+                st.session_state["saved_chapters"] = []
+                st.session_state.pop("merged_movie", None)
+                st.rerun()
+
+        if "merged_movie" in st.session_state:
+            st.video(st.session_state["merged_movie"])
