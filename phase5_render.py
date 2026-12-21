@@ -6,13 +6,17 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 from scipy.io import wavfile
 from moviepy.editor import (
-    ImageClip, VideoFileClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips, vfx
+    ImageClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips
 )
 from config import COLOR_LUTS
 from character_rig import CharacterRigAnimator
-from phase2_3_visuals import generate_verified_image
+from phase2_3_visuals import (
+    extract_natural_character_cutout,
+    generate_free_scene_plate,
+    compose_character_into_scene,
+)
 from phase4_audio import synthesize_character_voice, generate_foley_and_score
-from media_harvester import harvest_pixabay_video
+
 
 def _load_font(size):
     for p in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf"):
@@ -21,6 +25,7 @@ def _load_font(size):
         except Exception:
             pass
     return ImageFont.load_default()
+
 
 def _grade_arr(arr_rgb, lut_name, grain_amt):
     rm, gm, bm, contrast = COLOR_LUTS.get(lut_name, (1.0, 1.0, 1.0, 1.0))
@@ -32,12 +37,14 @@ def _grade_arr(arr_rgb, lut_name, grain_amt):
         arr += np.random.default_rng(123).normal(0, grain_amt, (arr.shape[0], arr.shape[1], 1))
     return ImageEnhance.Contrast(Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))).enhance(contrast)
 
+
 def _extract_audio_envelope(wav_path, fps=24):
     sr, data = wavfile.read(wav_path)
     mono = data.mean(axis=1) if data.ndim > 1 else data.astype(np.float32)
     mono = np.abs(mono) / (np.max(np.abs(mono)) + 1e-6)
     step = max(1, int(sr / fps))
     return [float(np.mean(mono[i:i + step])) for i in range(0, len(mono), step)]
+
 
 def _draw_clean_captions(pil_img, text, active_word_idx, cap_style):
     if cap_style == "None" or not text.strip():
@@ -85,43 +92,16 @@ def _draw_clean_captions(pil_img, text, active_word_idx, cap_style):
         y += lh
     return np.asarray(img)
 
-def build_shot_clip(pil_img, harvested_mp4, text, role_name, wav_path, settings, move="zoom_in", hold=0.6):
+
+def build_shot_clip(pil_img, text, is_narrator, wav_path, settings, move="zoom_in", hold=0.6):
     aud = AudioFileClip(wav_path)
     speech_dur = max(1.0, aud.duration)
-    dur = max(4.0, speech_dur + float(hold))
+    dur = max(3.2, speech_dur + float(hold))
     w, h = settings["size"]
     words = text.split()
 
-    if harvested_mp4 and os.path.exists(harvested_mp4):
-        raw_vid = VideoFileClip(harvested_mp4).without_audio()
-        vw, vh = raw_vid.size
-        target_ratio = w / float(h)
-        if (vw / float(vh)) > target_ratio:
-            new_w = int(vh * target_ratio)
-            x0 = (vw - new_w) // 2
-            raw_vid = raw_vid.crop(x1=x0, y1=0, x2=x0 + new_w, y2=vh)
-        else:
-            new_h = int(vw / target_ratio)
-            y0 = (vh - new_h) // 2
-            raw_vid = raw_vid.crop(x1=0, y1=y0, x2=vw, y2=y0 + new_h)
-        raw_vid = raw_vid.resize((w, h))
-
-        if raw_vid.duration < dur:
-            raw_vid = raw_vid.fx(vfx.loop, duration=dur)
-        else:
-            raw_vid = raw_vid.subclip(0, dur)
-
-        def style_video_frame(get_frame, t):
-            graded = _grade_arr(get_frame(t), settings["lut"], settings["grain"])
-            active_idx = int((t / speech_dur) * len(words)) if (words and t <= speech_dur) else -1
-            return _draw_clean_captions(graded, text if t <= speech_dur + 0.3 else "", active_idx, settings["captions"])
-
-        clip = raw_vid.fl(style_video_frame).set_audio(aud)
-        return clip, aud, raw_vid
-
     base_arr = np.asarray(_grade_arr(np.asarray(pil_img), settings["lut"], settings["grain"]))
     voice_env = _extract_audio_envelope(wav_path, fps=24)
-    is_narrator = "Narrator" in role_name
     rig = CharacterRigAnimator(base_arr)
 
     def anim_frame(t):
@@ -130,81 +110,110 @@ def build_shot_clip(pil_img, harvested_mp4, text, role_name, wav_path, settings,
         speak_energy = voice_env[frame_idx] if voice_env else 0.0
         acted = rig.render_animated_character(t, speak_energy, is_narrator=is_narrator)
 
-        s = 1.0 + 0.12 * p if move in ("zoom_in", "pan_left") else 1.12 - 0.12 * p
+        # Camera choreography: Zoom In, Zoom Out, or Directional Pan
+        s = 1.0 + 0.12 * p if move in ("zoom_in", "pan_left", "pan_right") else 1.12 - 0.12 * p
         cw, ch = int(w / s), int(h / s)
-        x1, y1 = (w - cw) // 2, (h - ch) // 2
-        frame_pil = Image.fromarray(cv2.resize(acted[y1:y1 + ch, x1:x1 + cw], (w, h), interpolation=cv2.INTER_LINEAR))
+        max_x, max_y = max(0, w - cw), max(0, h - ch)
+
+        if move == "pan_left":
+            x1 = int(max_x * (1.0 - p))
+            y1 = max_y // 2
+        elif move == "pan_right":
+            x1 = int(max_x * p)
+            y1 = max_y // 2
+        else:
+            x1, y1 = max_x // 2, max_y // 2
+
+        cropped = acted[y1:y1 + ch, x1:x1 + cw]
+        frame_pil = Image.fromarray(cv2.resize(cropped, (w, h), interpolation=cv2.INTER_LINEAR))
         active_idx = int((t / speech_dur) * len(words)) if (words and t <= speech_dur) else -1
         return _draw_clean_captions(frame_pil, text if t <= speech_dur + 0.3 else "", active_idx, settings["captions"])
 
     clip = ImageClip(base_arr).set_duration(dur).fl(lambda gf, t: anim_frame(t)).set_audio(aud)
-    return clip, aud, None
+    return clip, aud
 
-def render_episode_video(bp, ep_data, settings, keys, status_cb):
+
+def _match_character_asset(speaker_name, character_assets):
+    """Matches the script's speaker name to the closest uploaded natural character picture."""
+    if not character_assets:
+        return None, None
+    target = (speaker_name or "").strip().lower()
+    for cname, data in character_assets.items():
+        if cname.strip().lower() == target:
+            return cname, data
+    for cname, data in character_assets.items():
+        if target in cname.strip().lower() or cname.strip().lower() in target:
+            return cname, data
+    return None, None
+
+
+def render_episode_video(bp, ep_data, character_assets, settings, status_cb):
     w, h = settings["size"]
     style_desc = settings["style_desc"]
-    char_bible = " ".join(f"{k}: {v}." for k, v in bp.get("characters", {}).items())
-    engine_mode = settings.get("engine_mode", "Hybrid (Real HD Video + AI Characters)")
 
     with tempfile.TemporaryDirectory() as tmp:
-        clips, auds, extra_vids, timings, previews = [], [], [], [], []
-        used_vid_ids = set()
+        clips, auds, timings, previews = [], [], [], []
         master = None
         cursor = 0.0
         try:
-            if settings["gen_plates"] and "Real Natural Video Only" not in engine_mode:
-                status_cb("🌍 Locking Master Character Reference Sheet...")
-                lead = next(iter(bp["characters"]))
-                c_img, c_src = generate_verified_image(
-                    f"Character reference sheet portrait. {bp['characters'][lead]}. {style_desc}",
-                    720, 720, 501, keys["hf"], keys["cf_id"], keys["cf_tok"]
-                )
-                previews.append((f"Character: {lead} ({c_src})", c_img))
+            # 1. Isolate uploaded natural character photos once before rendering shots
+            cutouts = {}
+            for cname, cdata in character_assets.items():
+                status_cb(f"✂️ Preparing natural character cutout: **{cname}**...")
+                cutouts[cname] = extract_natural_character_cutout(cdata["image"])
 
             scenes = ep_data["scenes"]
             for idx, sc in enumerate(scenes):
                 sn = sc["scene_number"]
-                role = sc["speaker_role"]
-                use_real_video = (
-                    "Real Natural Video Only" in engine_mode
-                    or ("Hybrid" in engine_mode and (idx % 2 == 0 or "Narrator" in role))
+                speaker = sc.get("character_name") or sc.get("speaker_role", "Narrator")
+                matched_name, matched_asset = _match_character_asset(speaker, character_assets)
+
+                # If no exact match and shot is not explicitly Narrator-only, cast the lead uploaded character
+                if matched_asset is None and "narrator" not in speaker.lower() and character_assets:
+                    matched_name = next(iter(character_assets.keys()))
+                    matched_asset = character_assets[matched_name]
+
+                role = matched_asset["role"] if matched_asset else sc.get("speaker_role", "Narrator (Deep Male)")
+                char_cutout = cutouts.get(matched_name) if matched_name else None
+                is_narrator = (char_cutout is None) or ("narrator" in speaker.lower() and matched_name is None)
+
+                status_cb(
+                    f"🎥 Shot {sn}/{len(scenes)} ({sc.get('shot_type', 'Medium Shot')}) — "
+                    f"Filming **{matched_name or 'Narrator'}** in *{sc.get('location_time', 'Scene')}*..."
                 )
 
-                harvested_mp4 = None
-                img = None
-                src_label = ""
+                # 2. Generate the scene environment plate according to the script's videography prompt
+                bg_prompt = (
+                    f"{sc.get('location_time', '')}. {sc.get('visual_prompt', '')}. "
+                    f"{sc.get('living_background', '')}. Empty scenic background, {style_desc}"
+                )
+                seed = 700 + (ep_data.get("episode_number", 1) * 30) + idx
+                bg_plate, bg_src = generate_free_scene_plate(bg_prompt, w, h, seed=seed)
 
-                if use_real_video and keys.get("pixabay", "").strip():
-                    status_cb(f"🎥 Shot {sn}/{len(scenes)} — Harvesting natural HD video clip...")
-                    vid_p = os.path.join(tmp, f"harv_{sn}.mp4")
-                    harvested_mp4 = harvest_pixabay_video(
-                        f"{sc['visual_prompt']} {sc['living_background']}", keys["pixabay"], w, h, vid_p, used_vid_ids
-                    )
-                    if harvested_mp4:
-                        src_label = "Pixabay HD Video"
+                # 3. Composite the natural character into the scene based on shot framing
+                composed_pil = compose_character_into_scene(
+                    char_cutout, bg_plate, w, h, shot_type=sc.get("shot_type", "Medium Shot")
+                )
+                previews.append((f"Shot {sn}: {matched_name or 'Scene'} ({sc.get('shot_type', 'Medium')})", composed_pil))
 
-                if not harvested_mp4:
-                    status_cb(f"🎨 Shot {sn}/{len(scenes)} — Rigging AI character & {role} voice...")
-                    v_prompt = (
-                        f"{sc['shot_type']}, {sc['location_time']}. LOCKED CHARACTERS: {char_bible} "
-                        f"SCENE ACTION: {sc['visual_prompt']}. Micro-expression: {sc['micro_expression']}. "
-                        f"Living background: {sc['living_background']}. Art style: {style_desc}"
-                    )
-                    seed = 900 + (ep_data["episode_number"] * 20) + idx
-                    img, src_label = generate_verified_image(v_prompt, w, h, seed, keys["hf"], keys["cf_id"], keys["cf_tok"])
-                    previews.append((f"Shot {sn} ({src_label})", img))
-
+                # 4. Synthesize character voice & animate facial rig
                 wav_p = os.path.join(tmp, f"v_{sn}.wav")
-                synthesize_character_voice(sc["dialogue"], role, sc["pitch_shift"], wav_p)
-                clip, aud, raw_v = build_shot_clip(img, harvested_mp4, sc["dialogue"], role, wav_p, settings, sc["camera_move"], sc["hold_seconds"])
+                synthesize_character_voice(sc["dialogue"], role, sc.get("pitch_shift", "neutral"), wav_p)
+                clip, aud = build_shot_clip(
+                    composed_pil,
+                    sc["dialogue"],
+                    is_narrator,
+                    wav_p,
+                    settings,
+                    sc.get("camera_move", "zoom_in"),
+                    sc.get("hold_seconds", 0.6),
+                )
                 clips.append(clip)
                 auds.append(aud)
-                if raw_v:
-                    extra_vids.append(raw_v)
-                timings.append((cursor, cursor + clip.duration, sc["score_intensity"]))
+                timings.append((cursor, cursor + clip.duration, sc.get("score_intensity", 1.0)))
                 cursor += clip.duration
 
-            status_cb("🎼 Mastering Multi-Character Voices, Foley & Score...")
+            status_cb("🎼 Mastering Multi-Character Voices, Foley & Cinematic Score...")
             master = concatenate_videoclips(clips, method="compose")
             if (settings["mood"] != "None" and settings["vol"] > 0) or settings["foley"] != "None":
                 bed_p = os.path.join(tmp, "bed.wav")
@@ -215,34 +224,3 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
 
             status_cb("🎞️ Exporting Final HD MP4 Chapter...")
             out_mp4 = os.path.join(tmp, "ep.mp4")
-            master.write_videofile(out_mp4, fps=24, codec="libx264", audio_codec="aac", logger=None)
-            with open(out_mp4, "rb") as f:
-                return f.read(), float(master.duration), previews
-        finally:
-            if master:
-                master.close()
-            for c in clips:
-                c.close()
-            for v in extra_vids:
-                v.close()
-            for a in auds:
-                a.close()
-
-def merge_movie_chapters(chapter_bytes_list):
-    with tempfile.TemporaryDirectory() as tmp:
-        list_txt = os.path.join(tmp, "chapters.txt")
-        with open(list_txt, "w", encoding="utf-8") as lf:
-            for idx, b_data in enumerate(chapter_bytes_list):
-                p = os.path.join(tmp, f"part_{idx}.mp4")
-                with open(p, "wb") as pf:
-                    pf.write(b_data)
-                lf.write(f"file '{p}'\n")
-        merged_mp4 = os.path.join(tmp, "full_feature_movie.mp4")
-        subprocess.run(
-            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_txt, "-c", "copy", merged_mp4],
-            capture_output=True,
-            check=True,
-        )
-        with open(merged_mp4, "rb") as f:
-            return f.read()
-
