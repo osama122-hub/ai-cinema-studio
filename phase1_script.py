@@ -53,8 +53,18 @@ def _call_free_llm(prompt, is_json=False, temp=0.75):
 
 
 def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_char_names):
-    chars = [c.strip() for c in (uploaded_char_names or []) if c.strip()] or ["Narrator"]
+    chars = [c.strip() for c in (uploaded_char_names or []) if c.strip()]
     text = (short_idea or "").strip()
+
+    # Auto-detect character names from story text if none were uploaded yet
+    if not chars:
+        found = re.findall(r"\b([A-Z][a-z]{2,15})\b", text)
+        stop = {"The", "And", "But", "For", "With", "Without", "After", "Before", "Looks", "Good", "Because", "Islamabad", "Tuesday"}
+        seen = []
+        for w in found:
+            if w not in stop and w not in seen:
+                seen.append(w)
+        chars = seen[:4] if seen else ["Narrator"]
 
     raw_beats = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
     if not raw_beats:
@@ -76,14 +86,24 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
     moves = ["zoom_in", "pan_left", "zoom_out", "pan_right"]
 
     scenes = []
+    last_char = chars[0]
     for idx, beat in enumerate(raw_beats, start=1):
-        speaker = "Narrator"
+        speaker = None
         for cname in chars:
             if re.search(rf"\b{re.escape(cname)}\b", beat, flags=re.IGNORECASE):
                 speaker = cname
+                last_char = cname
                 break
-        if speaker == "Narrator" and '"' in beat and chars:
-            speaker = chars[(idx - 1) % len(chars)]
+
+        # If quoted speech appears without a name in that exact sentence, alternate between cast
+        if speaker is None:
+            if '"' in beat and len(chars) > 1:
+                speaker = chars[(idx - 1) % len(chars)]
+                last_char = speaker
+            elif '"' in beat:
+                speaker = last_char
+            else:
+                speaker = "Narrator"
 
         quote_m = re.search(r'"([^"]+)"', beat)
         spoken_line = quote_m.group(1).strip() if quote_m else beat
@@ -113,7 +133,7 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
     return {
         "movie_title": "Custom Character Story",
         "logline": raw_beats[0][:120],
-        "director_audit_report": f"Built {len(scenes)}-shot 4-Act shooting script cast with {', '.join(chars)} using local story-to-screenplay engine.",
+        "director_audit_report": f"Built {len(scenes)}-shot 4-Act shooting script cast with {', '.join(chars)}.",
         "characters": {c: f"Natural appearance of {c}" for c in chars},
         "episodes": [
             {
@@ -124,8 +144,6 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
             }
         ],
     }
-
-
 def research_and_build_short_film(short_idea, style_desc, genre_desc, num_shots, uploaded_char_names=None, progress_cb=None):
     cast_hint = ""
     if uploaded_char_names:
