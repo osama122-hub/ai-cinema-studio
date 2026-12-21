@@ -1,11 +1,10 @@
-import base64
 import time
 import urllib.parse
 from io import BytesIO
 import cv2
 import numpy as np
 import requests
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 
 def extract_natural_character_cutout(pil_img):
@@ -40,36 +39,98 @@ def extract_natural_character_cutout(pil_img):
         return rgba
 
 
+def _render_procedural_cinema_plate(prompt_text, width, height, seed=42):
+    """100% deterministic local cinematic scene painter when online image servers are busy."""
+    p = (prompt_text or "").lower()
+    if any(k in p for k in ("rain", "monsoon", "night", "dark", "storm")):
+        top_c = np.array([22, 34, 52], dtype=np.float32)
+        bot_c = np.array([10, 15, 24], dtype=np.float32)
+        bokeh_c = (110, 185, 235)
+        is_rain = True
+    elif any(k in p for k in ("workshop", "garage", "golden", "warm", "tea", "lamp", "light")):
+        top_c = np.array([165, 98, 46], dtype=np.float32)
+        bot_c = np.array([34, 24, 28], dtype=np.float32)
+        bokeh_c = (255, 205, 115)
+        is_rain = False
+    else:
+        top_c = np.array([68, 92, 118], dtype=np.float32)
+        bot_c = np.array([24, 30, 42], dtype=np.float32)
+        bokeh_c = (220, 210, 185)
+        is_rain = False
+
+    y_grad = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None, None]
+    grad = top_c * (1.0 - y_grad) + bot_c * y_grad
+    bg = Image.fromarray(np.broadcast_to(grad, (height, width, 3)).astype(np.uint8).copy(), "RGB")
+
+    draw = ImageDraw.Draw(bg, "RGBA")
+    rng = np.random.default_rng(seed)
+
+    # Architectural window / interior depth panes
+    for i in range(3):
+        wx0 = int(width * (0.12 + i * 0.28))
+        wx1 = wx0 + int(width * 0.20)
+        wy0 = int(height * 0.14)
+        wy1 = int(height * 0.62)
+        draw.rectangle([(wx0, wy0), (wx1, wy1)], fill=(bokeh_c[0], bokeh_c[1], bokeh_c[2], 24), outline=(255, 255, 255, 28), width=2)
+
+    # Warm cinematic bokeh lights
+    for _ in range(14):
+        cx = int(rng.integers(0, width))
+        cy = int(rng.integers(0, int(height * 0.72)))
+        rad = int(rng.integers(int(width * 0.04), int(width * 0.16)))
+        alpha = int(rng.integers(18, 45))
+        draw.ellipse([(cx - rad, cy - rad), (cx + rad, cy + rad)], fill=(bokeh_c[0], bokeh_c[1], bokeh_c[2], alpha))
+
+    # Monsoon rain streaks if story scene mentions rain/monsoon
+    if is_rain:
+        for _ in range(90):
+            rx = int(rng.integers(0, width))
+            ry = int(rng.integers(0, int(height * 0.75)))
+            rlen = int(rng.integers(18, 42))
+            draw.line([(rx, ry), (rx - 6, ry + rlen)], fill=(195, 220, 245, 55), width=1)
+
+    # Foreground floor / table surface plane
+    horizon_y = int(height * 0.75)
+    draw.rectangle([(0, horizon_y), (width, height)], fill=(14, 16, 22, 130))
+    return bg.filter(ImageFilter.GaussianBlur(radius=2.5))
+
+
 def generate_free_scene_plate(prompt_text, width, height, seed=42):
-    """Generates a free, keyless cinematic scene background matching the script."""
+    """Generates a free scene background online, with instant local cinema fallback so rendering never fails."""
     clean_prompt = f"{prompt_text}. Cinematic film background, natural lighting, shallow depth of field, no text, no watermarks."
     encoded = urllib.parse.quote(clean_prompt[:900])
     url = f"https://pollinations.ai{encoded}?width={width}&height={height}&seed={seed}&nologo=true"
     try:
-        resp = requests.get(url, timeout=45)
+        resp = requests.get(url, timeout=25)
         if resp.status_code == 200 and len(resp.content) > 5000:
-            return Image.open(BytesIO(resp.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS), "Pollinations Free Cinema"
+            img = Image.open(BytesIO(resp.content)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+            if float(np.std(np.asarray(img))) > 10.0:
+                return img, "Pollinations Cinema"
     except Exception:
         pass
 
-    # Fallback: AI Horde Anonymous Free GPU
-    headers = {"apikey": "0000000000", "Client-Agent": "AICinemaStudio:1.0:cloud"}
-    hw, hh = (512, 576) if height > width else (576, 512)
-    payload = {"prompt": clean_prompt[:900], "params": {"width": hw, "height": hh, "steps": 18, "n": 1}, "nsfw": False, "r2": True}
-    sub = requests.post("https://aihorde.net", json=payload, headers=headers, timeout=25)
-    if sub.status_code == 202:
-        job_id = sub.json()["id"]
-        for _ in range(30):
-            time.sleep(3)
-            chk = requests.get(f"https://aihorde.net{job_id}", headers=headers, timeout=20).json()
-            if chk.get("done"):
-                res = requests.get(f"https://aihorde.net{job_id}", headers=headers, timeout=25).json()
-                gens = res.get("generations", [])
-                if gens and gens[0].get("img"):
-                    raw = requests.get(gens[0]["img"], timeout=30).content
-                    return Image.open(BytesIO(raw)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS), "AI Horde Free GPU"
-                break
-    raise RuntimeError("Could not fetch free scene background.")
+    try:
+        headers = {"apikey": "0000000000", "Client-Agent": "AICinemaStudio:1.0:cloud"}
+        hw, hh = (512, 576) if height > width else (576, 512)
+        payload = {"prompt": clean_prompt[:900], "params": {"width": hw, "height": hh, "steps": 16, "n": 1}, "nsfw": False, "r2": True}
+        sub = requests.post("https://aihorde.net", json=payload, headers=headers, timeout=15)
+        if sub.status_code == 202:
+            job_id = sub.json()["id"]
+            for _ in range(12):
+                time.sleep(2.5)
+                chk = requests.get(f"https://aihorde.net{job_id}", headers=headers, timeout=15).json()
+                if chk.get("done"):
+                    res = requests.get(f"https://aihorde.net{job_id}", headers=headers, timeout=15).json()
+                    gens = res.get("generations", [])
+                    if gens and gens[0].get("img"):
+                        raw = requests.get(gens[0]["img"], timeout=20).content
+                        img = Image.open(BytesIO(raw)).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                        return img, "AI Horde Free GPU"
+                    break
+    except Exception:
+        pass
+
+    return _render_procedural_cinema_plate(prompt_text, width, height, seed=seed), "Local Cinema Stage"
 
 
 def compose_character_into_scene(char_cutout_rgba, bg_pil, width, height, shot_type="Medium Shot"):
@@ -78,7 +139,6 @@ def compose_character_into_scene(char_cutout_rgba, bg_pil, width, height, shot_t
     if char_cutout_rgba is None:
         return bg.convert("RGB")
 
-    # Apply subtle lens depth-of-field blur to background so foreground character pops naturally
     bg = bg.filter(ImageFilter.GaussianBlur(radius=1.8))
 
     scale_map = {
