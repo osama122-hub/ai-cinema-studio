@@ -7,13 +7,17 @@ import streamlit as st
 from PIL import Image
 from config import VOICE_CAST, VISUAL_STYLES, COLOR_LUTS, GENRE_MODES
 from phase1_script import build_timed_detailed_story
-from phase2_3_visuals import extract_natural_character_cutout, generate_scene_image
 from phase4_audio import synthesize_character_voice
-from phase5_render import render_from_saved_assets
+from media_engine import (
+    extract_character_cutout,
+    build_scene_layers,
+    compose_preview_frame,
+    render_timeline_to_mp4,
+)
 
-st.set_page_config(page_title="4-Stage AI Cinema Studio", page_icon="🎬", layout="wide")
-st.title("🎬 4-Stage AI Cinema & Character Production Studio")
-st.caption("1. Duration-Paced Story & Events -> 2. Scene Image Creation & Save -> 3. Voice Creation -> 4. Complete Video Production")
+st.set_page_config(page_title="4-Stage AI Cinema Engine", page_icon="🎬", layout="wide")
+st.title("🎬 4-Stage AI Cinema Studio (Self-Hosted Media Engine)")
+st.caption("1. Duration-Paced Story & Events -> 2. 2.5D Scene Composer & Save -> 3. Voice Studio -> 4. Direct FFmpeg Render")
 
 with st.sidebar:
     st.header("⚙️ Global Studio Settings")
@@ -44,7 +48,7 @@ with c1:
     char_names_input = st.text_input("Character Names (comma-separated)", value="Tariq, Ayesha")
 with c2:
     short_story = st.text_area(
-        "Enter Your Short Story Idea (AI will expand it with realistic events & character scenes to match your selected duration):",
+        "Enter Your Short Story Idea:",
         placeholder="Example: Tariq and Ayesha run a struggling tech startup in Islamabad. On a rainy night, investors pull out, forcing them to choose between selling out or risking everything on a live demo.",
         height=115,
     )
@@ -64,7 +68,8 @@ if st.button("📝 Generate Detailed Duration-Paced Story & Script", type="prima
                 progress_cb=st.write,
             )
             st.session_state["bp"] = bp
-            st.session_state["saved_images"] = {}
+            st.session_state["saved_layers"] = {}
+            st.session_state["saved_previews"] = {}
             st.session_state["saved_audio"] = {}
             st.session_state.pop("final_video", None)
             st1.update(label=f"✅ Generated {len(bp['episodes'][0]['scenes'])}-Shot Script (~{target_minutes} min)!", state="complete", expanded=False)
@@ -92,7 +97,7 @@ if "bp" in st.session_state:
     # STAGE 2: IN-PORTAL SCENE IMAGE CREATION & SAVING
     # ==========================================================================
     st.divider()
-    st.header("2️⃣ Stage 2: Cast Characters & Create / Save Scene Images")
+    st.header("2️⃣ Stage 2: Cast Characters & Create / Save 2.5D Scene Images")
     cast_names = [n.strip() for n in char_names_input.split(",") if n.strip()] or ["Tariq", "Ayesha"]
 
     char_uploads = {}
@@ -105,45 +110,52 @@ if "bp" in st.session_state:
                 st.image(img, width=110)
                 char_uploads[cname] = img
 
+    with st.expander("🖼️ Optional: Upload Custom Background Plate (Used Instead of Built-in 2.5D Scenery)"):
+        custom_bg_up = st.file_uploader("Upload Background Image (PNG/JPG)", type=["png", "jpg", "jpeg"], key="custom_bg_all")
+        custom_bg_pil = Image.open(custom_bg_up) if custom_bg_up else None
+
     if st.button("🎨 Create & Save All Scene Images Inside Portal", type="primary", use_container_width=True):
         if not char_uploads:
             st.error("Please upload at least one character photo above before generating scene images.")
         else:
-            with st.status("Creating and saving scene images for every shot...", expanded=True) as st2:
-                cutouts = {k: extract_natural_character_cutout(v) for k, v in char_uploads.items()}
-                saved_imgs = {}
+            with st.status("Composing and saving 2.5D scene layers for every shot...", expanded=True) as st2:
+                cutouts = {k: extract_character_cutout(v) for k, v in char_uploads.items()}
+                saved_layers = {}
+                saved_previews = {}
                 for sc in scenes:
                     sn = sc["scene_number"]
                     spk = sc["character_name"]
-                    st.write(f"🖼️ Rendering & saving **Shot {sn}/{len(scenes)}** ({spk} — {sc['shot_type']})...")
+                    st.write(f"🖼️ Composing & saving **Shot {sn}/{len(scenes)}** ({spk} — {sc['shot_type']})...")
 
                     lead_cut = cutouts.get(spk)
                     if lead_cut is None and spk.lower() != "narrator":
                         lead_cut = next(iter(cutouts.values()))
                     co_cut = next((v for k, v in cutouts.items() if k != spk), None)
 
-                    frame_img = generate_scene_image(
+                    bg_pil, fg_pil = build_scene_layers(
                         sc["visual_prompt"],
                         lead_cut,
                         co_cut,
                         size[0],
                         size[1],
                         shot_type=sc["shot_type"],
+                        custom_bg_pil=custom_bg_pil,
                         seed=500 + sn,
                     )
-                    saved_imgs[sn] = frame_img
+                    saved_layers[sn] = (bg_pil, fg_pil)
+                    saved_previews[sn] = compose_preview_frame(bg_pil, fg_pil)
 
-                st.session_state["saved_images"] = saved_imgs
-                st2.update(label=f"✅ All {len(saved_imgs)} Scene Images Created & Saved!", state="complete", expanded=False)
+                st.session_state["saved_layers"] = saved_layers
+                st.session_state["saved_previews"] = saved_previews
+                st2.update(label=f"✅ All {len(saved_previews)} Scene Images Created & Saved!", state="complete", expanded=False)
 
-    if st.session_state.get("saved_images"):
-        saved_imgs = st.session_state["saved_images"]
-        st.subheader(f"🖼️ Saved Storyboard Gallery ({len(saved_imgs)} Images Ready)")
+    if st.session_state.get("saved_previews"):
+        saved_previews = st.session_state["saved_previews"]
+        st.subheader(f"🖼️ Saved Storyboard Gallery ({len(saved_previews)} Images Ready)")
 
-        # Zip download of all saved images
         zip_buf = BytesIO()
         with zipfile.ZipFile(zip_buf, "w") as zf:
-            for sn, im in saved_imgs.items():
+            for sn, im in saved_previews.items():
                 img_b = BytesIO()
                 im.save(img_b, format="PNG")
                 zf.writestr(f"shot_{sn:02d}.png", img_b.getvalue())
@@ -152,14 +164,14 @@ if "bp" in st.session_state:
         g_cols = st.columns(4)
         for idx, sc in enumerate(scenes):
             sn = sc["scene_number"]
-            if sn in saved_imgs:
+            if sn in saved_previews:
                 with g_cols[idx % 4]:
-                    st.image(saved_imgs[sn], caption=f"Shot {sn}: {sc['character_name']} ({sc['shot_type']})", use_container_width=True)
+                    st.image(saved_previews[sn], caption=f"Shot {sn}: {sc['character_name']} ({sc['shot_type']})", use_container_width=True)
 
     # ==========================================================================
     # STAGE 3: VOICE CREATION & AUDIO PREVIEW
     # ==========================================================================
-    if len(st.session_state.get("saved_images", {})) == len(scenes):
+    if len(st.session_state.get("saved_layers", {})) == len(scenes):
         st.divider()
         st.header("3️⃣ Stage 3: Character Voice Creation")
 
@@ -174,11 +186,3 @@ if "bp" in st.session_state:
 
         if st.button("🎙️ Generate All Character Voice Tracks", type="primary", use_container_width=True):
             with st.status("Synthesizing voices for all shots...", expanded=True) as st3:
-                saved_aud = {}
-                with tempfile.TemporaryDirectory() as tmp:
-                    for sc in scenes:
-                        sn = sc["scene_number"]
-                        spk = sc["character_name"]
-                        role = voice_map.get(spk, voice_map["Narrator"])
-                        st.write(f"🔊 Synthesizing **Shot {sn}/{len(scenes)}** ({spk} -> {role})...")
-                        wav_path = os.path.join(tmp, f"s_{sn}.wav")
