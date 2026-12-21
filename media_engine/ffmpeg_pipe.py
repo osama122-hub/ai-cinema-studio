@@ -6,7 +6,7 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 from scipy.io import wavfile
 from config import COLOR_LUTS
 from phase4_audio import generate_foley_and_score
-from .motion_rig import ParallaxActorRig
+from .motion_rig import CartoonDirectorRig
 
 def _load_font(size):
     for p in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf"):
@@ -79,7 +79,11 @@ def _grade_and_caption(arr_rgb, text, active_word_idx, settings):
         y += lh
     return np.asarray(pil_img)
 
-def render_timeline_to_mp4(scenes, saved_layers, saved_audio_bytes, settings, status_cb):
+def render_timeline_to_mp4(scenes, saved_scene_data, saved_audio_bytes, settings, status_cb):
+    """
+    Renders animated 2D character frames + audio directly through FFmpeg pipe.
+    saved_scene_data[sn] = {"bg_pil": Image, "shot_cfg": dict}
+    """
     fps = 16
     w, h = settings["size"]
 
@@ -111,7 +115,7 @@ def render_timeline_to_mp4(scenes, saved_layers, saved_audio_bytes, settings, st
             with open(concat_txt, "w", encoding="utf-8") as af_list:
                 for sc in scenes:
                     sn = sc["scene_number"]
-                    status_cb(f"🎞️ Piping Shot {sn}/{len(scenes)} ({sc.get('character_name', 'Scene')}) directly to FFmpeg...")
+                    status_cb(f"🎞️ Animating 2D Shot {sn}/{len(scenes)} ({sc.get('character_name', 'Scene')})...")
 
                     wav_p = os.path.join(tmp, f"v_{sn}.wav")
                     padded_wav_p = os.path.join(tmp, f"v_pad_{sn}.wav")
@@ -130,12 +134,10 @@ def render_timeline_to_mp4(scenes, saved_layers, saved_audio_bytes, settings, st
                     )
                     af_list.write(f"file '{padded_wav_p}'\n")
 
-                    bg_pil, fg_pil = saved_layers[sn]
-                    bg_arr = np.asarray(bg_pil.resize((w, h), Image.Resampling.LANCZOS))
-                    fg_arr = np.asarray(fg_pil.resize((w, h), Image.Resampling.LANCZOS))
-                    rig = ParallaxActorRig(bg_arr, fg_arr)
+                    sdata = saved_scene_data[sn]
+                    bg_pil = sdata["bg_pil"].resize((w, h), Image.Resampling.LANCZOS)
+                    rig = CartoonDirectorRig(bg_pil, sdata["shot_cfg"])
 
-                    is_narrator = (sc.get("character_name", "").strip().lower() == "narrator")
                     words = sc["dialogue"].split()
                     move = sc.get("camera_move", "zoom_in")
 
@@ -144,7 +146,7 @@ def render_timeline_to_mp4(scenes, saved_layers, saved_audio_bytes, settings, st
                         prog = f_idx / float(max(1, total_frames - 1))
                         energy = env[min(len(env) - 1, f_idx)] if env else 0.0
 
-                        raw_frame = rig.render_frame(t, prog, energy, move=move, is_narrator=is_narrator)
+                        raw_frame = rig.render_frame(t, prog, energy, move=move)
                         active_w = int((t / max(0.1, speech_dur)) * len(words)) if (words and t <= speech_dur) else -1
                         final_frame = _grade_and_caption(raw_frame, sc["dialogue"] if t <= speech_dur + 0.3 else "", active_w, settings)
                         proc.stdin.write(final_frame.tobytes())
@@ -161,7 +163,7 @@ def render_timeline_to_mp4(scenes, saved_layers, saved_audio_bytes, settings, st
             if proc.poll() is None:
                 proc.kill()
 
-        status_cb("🎼 Mixing Voice Tracks & Cinematic Score via FFmpeg...")
+        status_cb("🎼 Mixing 2D Character Voices & Score...")
         subprocess.run(
             ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", merged_voice_wav],
             capture_output=True,
