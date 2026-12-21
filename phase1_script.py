@@ -56,84 +56,81 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
     chars = [c.strip() for c in (uploaded_char_names or []) if c.strip()]
     text = (short_idea or "").strip()
 
-    # Auto-detect character names from story text if none were uploaded yet
     if not chars:
         found = re.findall(r"\b([A-Z][a-z]{2,15})\b", text)
-        stop = {"The", "And", "But", "For", "With", "Without", "After", "Before", "Looks", "Good", "Because", "Islamabad", "Tuesday"}
+        stop = {"The", "And", "But", "For", "With", "Without", "After", "Before", "Looks", "Good", "Because", "Islamabad", "Tuesday", "Karachi", "Sector", "Inside"}
         seen = []
         for w in found:
             if w not in stop and w not in seen:
                 seen.append(w)
         chars = seen[:4] if seen else ["Narrator"]
 
+    # Split cleanly into individual sentences so captions stay short and readable
     raw_beats = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
     if not raw_beats:
         raw_beats = [text]
 
-    while len(raw_beats) < num_shots:
-        raw_beats.append(raw_beats[-1])
-    if len(raw_beats) > num_shots:
-        chunk_size = len(raw_beats) / float(num_shots)
-        grouped = []
-        for i in range(num_shots):
-            s_idx = int(i * chunk_size)
-            e_idx = int((i + 1) * chunk_size)
-            grouped.append(" ".join(raw_beats[s_idx:max(s_idx + 1, e_idx)]))
-        raw_beats = grouped
+    # Cap at 12 shots max, using actual sentences rather than merging huge paragraphs
+    raw_beats = raw_beats[:max(num_shots, 8)]
 
     acts = ["Act 1: Hook", "Act 2: Rising Conflict", "Act 3: Turning Point", "Act 4: Resolution"]
-    shots = ["Wide Establishing", "Medium Shot", "Over-the-Shoulder", "Close-Up"]
+    shots = ["Wide Establishing", "Medium Shot", "Close-Up", "Over-the-Shoulder"]
     moves = ["zoom_in", "pan_left", "zoom_out", "pan_right"]
 
     scenes = []
-    last_char = chars[0]
     for idx, beat in enumerate(raw_beats, start=1):
-        speaker = None
-        for cname in chars:
-            if re.search(rf"\b{re.escape(cname)}\b", beat, flags=re.IGNORECASE):
-                speaker = cname
-                last_char = cname
-                break
+        speaker = "Narrator"
+        lower_b = beat.lower()
 
-        # If quoted speech appears without a name in that exact sentence, alternate between cast
-        if speaker is None:
-            if '"' in beat and len(chars) > 1:
-                speaker = chars[(idx - 1) % len(chars)]
-                last_char = speaker
-            elif '"' in beat:
-                speaker = last_char
+        # Check explicit dialogue attribution ("... she said" / "... he said" / character name)
+        if '"' in beat:
+            if "she said" in lower_b or "her " in lower_b:
+                speaker = chars[1] if len(chars) > 1 else chars[0]
+            elif "he said" in lower_b or "his " in lower_b:
+                speaker = chars[0]
             else:
-                speaker = "Narrator"
+                for cname in chars:
+                    if re.search(rf"\b{re.escape(cname)}\b", beat, flags=re.IGNORECASE):
+                        speaker = cname
+                        break
+                if speaker == "Narrator":
+                    speaker = chars[(idx - 1) % len(chars)]
+        else:
+            for cname in chars:
+                if re.search(rf"\b{re.escape(cname)}\b", beat, flags=re.IGNORECASE):
+                    speaker = cname
+                    break
 
         quote_m = re.search(r'"([^"]+)"', beat)
         spoken_line = quote_m.group(1).strip() if quote_m else beat
         visual_desc = re.sub(r'"[^"]+"', "", beat).strip() or beat
 
-        act_label = acts[min(3, int(((idx - 1) / max(1, num_shots)) * 4))]
+        act_label = acts[min(3, int(((idx - 1) / max(1, len(raw_beats))) * 4))]
         role = "Narrator (Deep Male)" if speaker == "Narrator" else "Young Man / Hero"
+        shot_type = "Close-Up" if '"' in beat else shots[(idx - 1) % len(shots)]
 
         scenes.append({
             "scene_number": idx,
             "act_label": act_label,
             "character_name": speaker,
-            "location_time": "Atmospheric indoor workshop & warm window light",
-            "shot_type": shots[(idx - 1) % len(shots)],
+            "location_time": "Moody rainy cafe & warm workshop in Islamabad",
+            "shot_type": shot_type,
             "camera_move": moves[(idx - 1) % len(moves)],
             "speaker_role": role,
             "vocal_cue": "[natural, emotionally grounded]",
             "dialogue": spoken_line,
             "pitch_shift": "neutral",
-            "hold_seconds": 0.6,
+            "hold_seconds": 0.5,
             "score_intensity": 1.0,
             "micro_expression": "Expressive eye contact and natural pause",
-            "living_background": "Warm dust motes drifting in golden light",
+            "living_background": "Warm amber rain reflections and drifting dust",
             "visual_prompt": f"{visual_desc}, {style_desc}",
         })
 
     return {
         "movie_title": "Custom Character Story",
         "logline": raw_beats[0][:120],
-        "director_audit_report": f"Built {len(scenes)}-shot 4-Act shooting script cast with {', '.join(chars)}.",
+        "director_audit_report": f"Built {len(scenes)}-shot shooting script cast with {', '.join(chars)}.",
         "characters": {c: f"Natural appearance of {c}" for c in chars},
         "episodes": [
             {
