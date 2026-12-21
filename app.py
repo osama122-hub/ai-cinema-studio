@@ -190,7 +190,7 @@ if "bp" in st.session_state:
         with v_cols[len(cast_names) % len(v_cols)]:
             voice_map["Narrator"] = st.selectbox("Voice for Narrator", list(VOICE_CAST.keys()), index=0, key="vmap_narr")
 
-  if st.button("🎙️ Generate All Character Voice Tracks", type="primary", use_container_width=True):
+        if st.button("🎙️ Generate All Character Voice Tracks", type="primary", use_container_width=True):
             with st.status("Synthesizing character voices...", expanded=True) as st3:
                 saved_aud = {}
                 with tempfile.TemporaryDirectory() as tmp:
