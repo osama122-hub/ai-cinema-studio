@@ -105,43 +105,54 @@ def generate_free_scene_plate(prompt_text, width, height, seed=42):
     return _render_procedural_cinema_plate(prompt_text, width, height, seed=seed), "Local Cinema Stage"
 
 
-def compose_character_into_scene(char_cutout_rgba, bg_pil, width, height, shot_type="Medium Shot"):
-    """Crops and frames the character authentically for Close-Up (head & shoulders), Medium (waist-up), or Wide shots."""
+def compose_character_into_scene(char_cutout_rgba, bg_pil, width, height, shot_type="Medium Shot", co_star_cutout_rgba=None):
+    """Crops and frames single or two-character conversation shots cleanly."""
     bg = bg_pil.convert("RGBA").resize((width, height), Image.Resampling.LANCZOS)
     if char_cutout_rgba is None:
         return bg.convert("RGB")
 
     bg = bg.filter(ImageFilter.GaussianBlur(radius=1.5))
-    cw, ch = char_cutout_rgba.size
+
+    def _prep_char(cutout, crop_ratio, target_h_ratio):
+        cw, ch = cutout.size
+        part = cutout.crop((0, 0, cw, max(32, int(ch * crop_ratio)))) if crop_ratio < 1.0 else cutout
+        pw, ph = part.size
+        th = int(height * target_h_ratio)
+        ratio = th / max(1, ph)
+        nw, nh = max(1, int(pw * ratio)), max(1, int(ph * ratio))
+        resized = part.resize((nw, nh), Image.Resampling.LANCZOS)
+        alpha = resized.split()[3]
+        shadow = Image.new("RGBA", (nw, nh), (0, 0, 0, 115))
+        shadow.putalpha(alpha.point(lambda p: int(p * 0.42)))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(radius=10))
+        return resized, shadow
+
+    if shot_type == "Two-Shot" and co_star_cutout_rgba is not None:
+        lead_img, lead_sh = _prep_char(char_cutout_rgba, 0.72, 0.74)
+        co_img, co_sh = _prep_char(co_star_cutout_rgba, 0.72, 0.72)
+
+        # Place active speaker on left-center and listener on right-center
+        lx = max(0, int(width * 0.28) - lead_img.width // 2)
+        ly = height - lead_img.height
+        rx = min(width - co_img.width, int(width * 0.72) - co_img.width // 2)
+        ry = height - co_img.height
+
+        bg.paste(co_sh, (rx + 6, ry + 8), co_sh)
+        bg.paste(co_img, (rx, ry), co_img)
+        bg.paste(lead_sh, (lx + 6, ly + 8), lead_sh)
+        bg.paste(lead_img, (lx, ly), lead_img)
+        return bg.convert("RGB")
 
     if "Close" in shot_type:
-        # True cinema Close-Up: crop upper 46% (head & shoulders) so face fills the frame cleanly
-        crop_h = max(32, int(ch * 0.46))
-        char_part = char_cutout_rgba.crop((0, 0, cw, crop_h))
-        target_h = int(height * 0.78)
+        char_resized, shadow = _prep_char(char_cutout_rgba, 0.46, 0.78)
     elif "Medium" in shot_type or "Shoulder" in shot_type:
-        # True Medium Shot: crop upper 68% (waist-up)
-        crop_h = max(32, int(ch * 0.68))
-        char_part = char_cutout_rgba.crop((0, 0, cw, crop_h))
-        target_h = int(height * 0.82)
+        char_resized, shadow = _prep_char(char_cutout_rgba, 0.68, 0.82)
     else:
-        # Wide Establishing: full-body standing figure
-        char_part = char_cutout_rgba
-        target_h = int(height * 0.68)
+        char_resized, shadow = _prep_char(char_cutout_rgba, 1.0, 0.68)
 
-    pw, ph = char_part.size
-    ratio = target_h / max(1, ph)
-    new_w, new_h = max(1, int(pw * ratio)), max(1, int(ph * ratio))
-    char_resized = char_part.resize((new_w, new_h), Image.Resampling.LANCZOS)
-
-    alpha = char_resized.split()[3]
-    shadow = Image.new("RGBA", (new_w, new_h), (0, 0, 0, 115))
-    shadow.putalpha(alpha.point(lambda p: int(p * 0.42)))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=10))
-
-    x_pos = (width - new_w) // 2
-    y_pos = height - new_h
-
+    x_pos = (width - char_resized.width) // 2
+    y_pos = height - char_resized.height
     bg.paste(shadow, (x_pos + 8, y_pos + 10), shadow)
     bg.paste(char_resized, (x_pos, y_pos), char_resized)
     return bg.convert("RGB")
+
