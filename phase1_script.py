@@ -65,7 +65,6 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
                 seen.append(w)
         chars = seen[:4] if seen else ["Narrator"]
 
-    # Split first by newlines, then by sentence boundaries so each shot stays short and punchy
     raw_beats = []
     for para in text.splitlines():
         para = para.strip()
@@ -77,22 +76,31 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
     if not raw_beats:
         raw_beats = [text]
 
-    raw_beats = raw_beats[:max(num_shots, 10)]
+    raw_beats = raw_beats[:max(num_shots, 12)]
 
     acts = ["Act 1: Hook", "Act 2: Rising Conflict", "Act 3: Turning Point", "Act 4: Resolution"]
-    shots = ["Wide Establishing", "Medium Shot", "Close-Up", "Over-the-Shoulder"]
+    shots = ["Wide Establishing", "Medium Shot", "Two-Shot", "Close-Up"]
     moves = ["zoom_in", "pan_left", "zoom_out", "pan_right"]
 
     scenes = []
-    for idx, beat in enumerate(raw_beats, start=1):
-        speaker = "Narrator"
-        lower_b = beat.lower()
-        quote_m = re.search(r'"([^"]+)"', beat)
-        spoken_line = quote_m.group(1).strip() if quote_m else beat
-        narrative_outside = re.sub(r'"[^"]+"', "", beat).strip()
+    active_quote_speaker = None
 
-        if quote_m:
-            # 1. Check dialogue tag outside quotes ("she said" / "Ayesha said" / "Tariq grinned")
+    for idx, beat in enumerate(raw_beats, start=1):
+        speaker = None
+        is_spoken_dialogue = False
+
+        # Detect opening/closing quotation marks across multi-sentence speeches
+        starts_quote = beat.startswith('"') or ('"' in beat and active_quote_speaker is None)
+        ends_quote = beat.endswith('"') or (beat.count('"') % 2 == 1 and active_quote_speaker is not None)
+
+        if active_quote_speaker is not None:
+            speaker = active_quote_speaker
+            is_spoken_dialogue = True
+            if ends_quote:
+                active_quote_speaker = None
+        elif starts_quote:
+            is_spoken_dialogue = True
+            narrative_outside = re.sub(r'"[^"]*"?', "", beat).strip()
             if "she said" in narrative_outside.lower() or "her " in narrative_outside.lower():
                 speaker = chars[1] if len(chars) > 1 else chars[0]
             elif "he said" in narrative_outside.lower() or "his " in narrative_outside.lower():
@@ -102,25 +110,27 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
                     if re.search(rf"\b{re.escape(cname)}\b", narrative_outside, flags=re.IGNORECASE):
                         speaker = cname
                         break
-
-            # 2. If a character is addressed INSIDE the quote (", Tariq."), the OTHER character is speaking
-            if speaker == "Narrator" and len(chars) > 1:
+            if speaker is None and len(chars) > 1:
                 for c_idx, cname in enumerate(chars):
-                    if re.search(rf",\s*{re.escape(cname)}[.!?]?", spoken_line, flags=re.IGNORECASE):
+                    if re.search(rf",\s*{re.escape(cname)}[.!?]?", beat, flags=re.IGNORECASE):
                         speaker = chars[(c_idx + 1) % len(chars)]
                         break
+            if speaker is None:
+                speaker = chars[1] if len(chars) > 1 else chars[0]
 
-            if speaker == "Narrator":
-                speaker = chars[(idx - 1) % len(chars)]
+            if beat.count('"') % 2 == 1:
+                active_quote_speaker = speaker
         else:
+            speaker = "Narrator"
             for cname in chars:
                 if re.search(rf"\b{re.escape(cname)}\b", beat, flags=re.IGNORECASE):
                     speaker = cname
                     break
 
+        spoken_line = re.sub(r'"', "", beat).strip()
         act_label = acts[min(3, int(((idx - 1) / max(1, len(raw_beats))) * 4))]
         role = "Narrator (Deep Male)" if speaker == "Narrator" else "Young Man / Hero"
-        shot_type = "Close-Up" if quote_m else shots[(idx - 1) % len(shots)]
+        shot_type = ("Two-Shot" if len(chars) > 1 and idx % 2 == 0 else "Close-Up") if is_spoken_dialogue else shots[(idx - 1) % len(shots)]
 
         scenes.append({
             "scene_number": idx,
@@ -133,11 +143,11 @@ def _build_local_fallback_blueprint(short_idea, style_desc, num_shots, uploaded_
             "vocal_cue": "[natural, emotionally grounded]",
             "dialogue": spoken_line,
             "pitch_shift": "neutral",
-            "hold_seconds": 0.5,
+            "hold_seconds": 0.45,
             "score_intensity": 1.0,
             "micro_expression": "Expressive eye contact and natural pause",
             "living_background": "Warm amber rain reflections and drifting dust",
-            "visual_prompt": f"{narrative_outside or spoken_line}, {style_desc}",
+            "visual_prompt": f"{spoken_line}, {style_desc}",
         })
 
     return {
