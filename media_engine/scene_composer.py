@@ -181,3 +181,52 @@ def draw_2d_animated_character(canvas_rgba, cx, bottom_y, scale_h, preset_name="
         if blink:
             draw.line([(ex - eye_r, eye_y), (ex + eye_r, eye_y)], fill=outline, width=3)
         else:
+            draw.ellipse([(ex - eye_r, eye_y - eye_r), (ex + eye_r, eye_y + eye_r)], fill=(255, 255, 255, 255), outline=outline, width=2)
+            pup_r = max(2, int(eye_r * 0.58))
+            draw.ellipse([(ex - pup_r, eye_y - pup_r), (ex + pup_r, eye_y + pup_r)], fill=(28, 22, 20, 255))
+            draw.ellipse([(ex - pup_r // 2, eye_y - pup_r // 2), (ex, eye_y)], fill=(255, 255, 255, 255))
+
+    my = head_cy + int(head_r * 0.46)
+    mw = int(head_r * 0.34)
+    if mouth_state == 0:
+        draw.arc([(cx - mw, my - 6), (cx + mw, my + 8)], start=15, end=165, fill=outline, width=3)
+    elif mouth_state == 1:
+        draw.ellipse([(cx - mw, my - 5), (cx + mw, my + 9)], fill=(145, 42, 48, 255), outline=outline, width=2)
+    else:
+        draw.ellipse([(cx - int(mw * 0.9), my - 7), (cx + int(mw * 0.9), my + 14)], fill=(125, 32, 38, 255), outline=outline, width=2)
+        draw.arc([(cx - int(mw * 0.5), my + 3), (cx + int(mw * 0.5), my + 12)], start=0, end=180, fill=(225, 110, 115, 255), width=3)
+
+def render_2d_shot_frame(bg_rgb_pil, shot_type, lead_name, lead_preset, co_name=None, co_preset=None, custom_lead_rgba=None, custom_co_rgba=None, mouth_state=0, blink=False, gesture_phase=0.0, is_narrator=False):
+    w, h = bg_rgb_pil.size
+    canvas = bg_rgb_pil.convert("RGBA")
+
+    if is_narrator and not lead_preset:
+        return canvas.convert("RGB")
+
+    if "Close" in shot_type:
+        char_h = int(h * 1.18)
+        bottom_y = int(h * 1.48)
+    elif "Medium" in shot_type or shot_type == "Two-Shot":
+        char_h = int(h * 0.92)
+        bottom_y = int(h * 1.24)
+    else:
+        char_h = int(h * 0.66)
+        bottom_y = int(h * 0.94)
+
+    def _draw_one(cx, by, ch, preset, custom_img, active_mouth, active_gest):
+        if custom_img is not None:
+            cw, c_orig_h = custom_img.size
+            ratio = ch / max(1, c_orig_h)
+            nw, nh = max(1, int(cw * ratio)), max(1, int(c_orig_h * ratio))
+            resized = custom_img.resize((nw, nh), Image.Resampling.LANCZOS)
+            canvas.paste(resized, (cx - nw // 2, by - nh), resized)
+        else:
+            draw_2d_animated_character(canvas, cx, by, ch, preset_name=preset, mouth_state=active_mouth, blink=blink, gesture_phase=active_gest)
+
+    if shot_type == "Two-Shot" and co_preset:
+        _draw_one(int(w * 0.28), bottom_y, char_h, lead_preset, custom_lead_rgba, 0 if is_narrator else mouth_state, gesture_phase)
+        _draw_one(int(w * 0.72), bottom_y, int(char_h * 0.97), co_preset, custom_co_rgba, 0, 0.0)
+    else:
+        _draw_one(w // 2, bottom_y, char_h, lead_preset, custom_lead_rgba, 0 if is_narrator else mouth_state, gesture_phase)
+
+    return canvas.convert("RGB")
