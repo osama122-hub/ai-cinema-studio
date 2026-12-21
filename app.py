@@ -34,9 +34,6 @@ with st.sidebar:
 
 size = (720, 1280) if "9:16" in aspect_ratio else (1280, 720)
 
-# ==============================================================================
-# STAGE 1: DURATION & DETAILED STORY EXPANSION
-# ==============================================================================
 st.header("1️⃣ Stage 1: Target Duration & Detailed Animated Story")
 c1, c2 = st.columns([1.2, 2.8])
 with c1:
@@ -94,9 +91,6 @@ if "bp" in st.session_state:
                 cur_s = sc.get("shot_type", "Medium Shot")
                 sc["shot_type"] = st.selectbox("Framing", shot_opts, index=shot_opts.index(cur_s) if cur_s in shot_opts else 1, key=f"s_frm_{sc['scene_number']}")
 
-    # ==========================================================================
-    # STAGE 2: 2D CHARACTER LOOKS & SCENE CREATION
-    # ==========================================================================
     st.divider()
     st.header("2️⃣ Stage 2: Choose 2D Character Looks & Create Scene Art")
     cast_names = [n.strip() for n in char_names_input.split(",") if n.strip()] or ["Tariq", "Ayesha"]
@@ -126,12 +120,7 @@ if "bp" in st.session_state:
                 st.write(f"🎨 Creating **2D Shot {sn}/{len(scenes)}** ({spk} — {sc['shot_type']})...")
 
                 bg_pil = paint_2d_background(sc["visual_prompt"], size[0], size[1], seed=300 + sn)
-
-                if spk in char_configs:
-                    lead_name = spk
-                else:
-                    lead_name = lead_default
-
+                lead_name = spk if spk in char_configs else lead_default
                 lead_cfg = char_configs[lead_name]
                 co_name = next((c for c in cast_names if c != lead_name), co_default)
                 co_cfg = char_configs.get(co_name) if co_name else None
@@ -188,8 +177,16 @@ if "bp" in st.session_state:
                 with g_cols[idx % 4]:
                     st.image(saved_previews[sn], caption=f"Shot {sn}: {sc['character_name']} ({sc['shot_type']})", use_container_width=True)
 
-    # ==========================================================================
-    # STAGE 3: CHARACTER VOICE CREATION
-    # ==========================================================================
     if len(st.session_state.get("saved_scene_data", {})) == len(scenes):
         st.divider()
+        st.header("3️⃣ Stage 3: Character Voice Creation")
+
+        v_cols = st.columns(min(len(cast_names) + 1, 4))
+        voice_map = {}
+        for idx, cname in enumerate(cast_names):
+            with v_cols[idx % len(v_cols)]:
+                default_v = "Young Man / Hero" if idx == 0 else "Young Woman / Emotional"
+                voice_map[cname] = st.selectbox(f"Voice for {cname}", list(VOICE_CAST.keys()), index=list(VOICE_CAST.keys()).index(default_v), key=f"vmap_{cname}")
+        with v_cols[len(cast_names) % len(v_cols)]:
+            voice_map["Narrator"] = st.selectbox("Voice for Narrator", list(VOICE_CAST.keys()), index=0, key="vmap_narr")
+
