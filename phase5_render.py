@@ -92,10 +92,8 @@ def build_shot_clip(pil_img, harvested_mp4, text, role_name, wav_path, settings,
     w, h = settings["size"]
     words = text.split()
 
-    # 1. Real Natural Video Clip from Pixabay Harvester
     if harvested_mp4 and os.path.exists(harvested_mp4):
         raw_vid = VideoFileClip(harvested_mp4).without_audio()
-        # Center-crop to match exact 9:16 or 16:9 aspect ratio cleanly
         vw, vh = raw_vid.size
         target_ratio = w / float(h)
         if (vw / float(vh)) > target_ratio:
@@ -121,7 +119,6 @@ def build_shot_clip(pil_img, harvested_mp4, text, role_name, wav_path, settings,
         clip = raw_vid.fl(style_video_frame).set_audio(aud)
         return clip, aud, raw_vid
 
-    # 2. Self-Owned OpenCV Lip-Sync & 2.5D Parallax Character Animation
     base_arr = np.asarray(_grade_arr(np.asarray(pil_img), settings["lut"], settings["grain"]))
     voice_env = _extract_audio_envelope(wav_path, fps=24)
     is_narrator = "Narrator" in role_name
@@ -147,7 +144,7 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
     w, h = settings["size"]
     style_desc = settings["style_desc"]
     char_bible = " ".join(f"{k}: {v}." for k, v in bp.get("characters", {}).items())
-    engine_mode = settings.get("engine_mode", "Hybrid (Real Video + AI Characters)")
+    engine_mode = settings.get("engine_mode", "Hybrid (Real HD Video + AI Characters)")
 
     with tempfile.TemporaryDirectory() as tmp:
         clips, auds, extra_vids, timings, previews = [], [], [], [], []
@@ -213,3 +210,7 @@ def render_episode_video(bp, ep_data, settings, keys, status_cb):
                 bed_p = os.path.join(tmp, "bed.wav")
                 generate_foley_and_score(master.duration, settings["mood"], settings["foley"], timings, settings["vol"], bed_p)
                 bed_a = AudioFileClip(bed_p).set_duration(master.duration)
+                auds.append(bed_a)
+                master = master.set_audio(CompositeAudioClip([master.audio, bed_a]).set_duration(master.duration))
+
+            status_cb("🎞️ Exporting Final HD MP4 Chapter...")
